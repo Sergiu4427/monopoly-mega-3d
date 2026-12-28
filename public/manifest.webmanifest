@@ -1,4 +1,6 @@
 {
+  "id": "/",
+  "scope": "/",
   "name": "Monopoly Ediția Mega România 3D",
   "short_name": "Mega 3D",
   "description": "Joc digital multiplayer 3D de Monopoly Ediția Mega România (2–6 jucători).",
@@ -8,6 +10,12 @@
   "background_color": "#F6F5F0",
   "theme_color": "#1D5B3A",
   "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "/icon-192.png",
       "sizes": "192x192",

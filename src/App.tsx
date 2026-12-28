@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { soundEngine } from './audio/soundEngine';
+import { useGameAudio } from './audio/useGameAudio';
 import { HomeScreen } from './components/home/HomeScreen';
 import { LobbyScreen } from './components/home/LobbyScreen';
 import { AuctionPanel } from './components/hud/AuctionPanel';
@@ -17,7 +19,12 @@ import { VictoryOverlay } from './components/hud/VictoryOverlay';
 import type { CameraCommand } from './components/scene/CameraRig';
 import { MonopolyScene3D } from './components/scene/MonopolyScene3D';
 import { getBusTicketValidSpaces } from './data/megaCards';
-import { BOARD_SPACES, OWNABLE_PROPERTIES } from './data/megaRomaniaBoard';
+import {
+  BOARD_SPACES,
+  OWNABLE_PROPERTIES,
+  PLAYER_COLORS,
+  STARTING_MONEY,
+} from './data/megaRomaniaBoard';
 import type { PropertyManageAction } from './engine/turnEngine';
 import {
   acceptLiveTrade,
@@ -52,6 +59,7 @@ import {
   rejectLiveTrade,
 } from './services/gameActions';
 import {
+  createRoom,
   getBackendMode,
   getRoomSnapshot,
   normalizeRoomCode,
@@ -160,6 +168,8 @@ export function App() {
   }, [snapshot]);
 
   const isDemo = getBackendMode() === 'demo';
+  useGameAudio(snapshot, localPlayer?.id ?? null);
+
   const canActAsTurnPlayer = useMemo(() => {
     if (!snapshot || readOnly || snapshot.game.status !== 'active') return false;
     if (isDemo) return true;
@@ -209,6 +219,7 @@ export function App() {
   );
 
   const handleEnterRoom = useCallback((nextSnapshot: RoomSnapshot, nextReadOnly = false) => {
+    void soundEngine.unlock();
     setSnapshot(nextSnapshot);
     setReadOnly(nextReadOnly);
     setSelectedSpaceIndex(null);
@@ -231,6 +242,28 @@ export function App() {
     },
     [handleEnterRoom],
   );
+
+  const handlePlayAgain = useCallback(async () => {
+    const cur = snapshotRef.current;
+    if (!cur) return;
+    void soundEngine.unlock();
+    const basePlayer = localPlayer ?? cur.players[0];
+    setBusy(true);
+    try {
+      const next = await createRoom({
+        playerName: basePlayer?.name ?? 'Jucător',
+        color: basePlayer?.color ?? PLAYER_COLORS[0].hex,
+        tokenType: basePlayer?.token_type ?? 'car',
+        startingMoney: cur.game.starting_money || STARTING_MONEY,
+        freeParkingEnabled: cur.game.free_parking_enabled,
+      });
+      handleEnterRoom(next, false);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [localPlayer, handleEnterRoom, showError]);
 
   const handleExitHome = useCallback(() => {
     setSnapshot(null);
@@ -393,6 +426,7 @@ export function App() {
       {snapshot && (snapshot.game.status !== 'lobby' || readOnly) && (
         <div className="relative h-full w-full">
           <MonopolyScene3D
+            gameStatus={snapshot.game.status}
             players={snapshot.players}
             properties={snapshot.properties}
             currentTurnPlayerId={snapshot.game.current_turn_player_id}
@@ -410,6 +444,7 @@ export function App() {
 
           <GameHUD
             snapshot={snapshot}
+            localPlayerId={localPlayer?.id ?? null}
             readOnly={readOnly}
             autoCamEnabled={autoCamEnabled}
             activeDrawer={activeDrawer}
@@ -430,7 +465,10 @@ export function App() {
             activePlayer={activePlayer}
             canAct={canActAsTurnPlayer}
             busy={busy}
-            onRollDice={() => void runAction(performRollDice)}
+            onRollDice={() => {
+              void soundEngine.unlock();
+              void runAction(performRollDice);
+            }}
             onUtilityRentRoll={() => void runAction(performUtilityRentRoll)}
             onStartUseBusTicket={() => void runAction(performStartUseBusTicket)}
             onCancelBusDestination={() => void runAction(performCancelBusDestination)}
@@ -614,7 +652,9 @@ export function App() {
           <VictoryOverlay
             snapshot={snapshot}
             dismissed={victoryDismissed}
+            busy={busy}
             onDismiss={() => setVictoryDismissed(true)}
+            onPlayAgain={() => void handlePlayAgain()}
             onExitHome={handleExitHome}
           />
 

@@ -21,6 +21,7 @@ interface CameraRigProps {
   turnPhase: TurnPhase;
   activePlayerSpaceIndex: number;
   isOverviewAction: boolean;
+  isFinished?: boolean;
   movingTokenPosRef: React.MutableRefObject<THREE.Vector3 | null>;
 }
 
@@ -30,6 +31,7 @@ export function CameraRig({
   turnPhase,
   activePlayerSpaceIndex,
   isOverviewAction,
+  isFinished = false,
   movingTokenPosRef,
 }: CameraRigProps) {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
@@ -39,6 +41,8 @@ export function CameraRig({
   const userOverrideRef = useRef(false);
   const prevPhaseRef = useRef<TurnPhase>(turnPhase);
   const prevOverviewActionRef = useRef(isOverviewAction);
+  const victoryAngleRef = useRef(0);
+  const prevFinishedRef = useRef(isFinished);
 
   const focusOnSpace = (spaceIndex: number) => {
     const t = getSpaceTransform(spaceIndex);
@@ -62,12 +66,25 @@ export function CameraRig({
     focusOnSpace(command.spaceIndex);
   }, [command]);
 
+  // Reset user override once when entering victory celebration so panoramic orbit begins cleanly
+  useEffect(() => {
+    if (isFinished && !prevFinishedRef.current) {
+      userOverrideRef.current = false;
+      victoryAngleRef.current = Math.atan2(camera.position.x, camera.position.z);
+      goalPos.current = null;
+      goalTarget.current = null;
+    }
+    prevFinishedRef.current = isFinished;
+  }, [isFinished, camera]);
+
   // Automatic camera transitions (only when Auto-Cam is ON and user hasn't dragged)
   useEffect(() => {
     const phaseChanged = prevPhaseRef.current !== turnPhase;
     const overviewChanged = prevOverviewActionRef.current !== isOverviewAction;
     prevPhaseRef.current = turnPhase;
     prevOverviewActionRef.current = isOverviewAction;
+
+    if (isFinished) return;
 
     if (!autoCamEnabled) {
       goalPos.current = null;
@@ -96,15 +113,27 @@ export function CameraRig({
     if (turnPhase === 'action_required') {
       focusOnSpace(activePlayerSpaceIndex);
     }
-  }, [autoCamEnabled, turnPhase, activePlayerSpaceIndex, isOverviewAction]);
+  }, [autoCamEnabled, turnPhase, activePlayerSpaceIndex, isOverviewAction, isFinished]);
 
   useFrame((_, delta) => {
     const controls = controlsRef.current;
     if (!controls) return;
     const dt = Math.min(delta, 0.08);
 
-    // Smooth-follow moving token while hopping
-    if (
+    if (isFinished && !userOverrideRef.current && !goalPos.current) {
+      victoryAngleRef.current += dt * 0.18;
+      const radius = 18.2;
+      const desiredPos = new THREE.Vector3(
+        Math.sin(victoryAngleRef.current) * radius,
+        12.2,
+        Math.cos(victoryAngleRef.current) * radius,
+      );
+      const desiredTarget = new THREE.Vector3(0, 0.35, 0);
+      const alpha = 1 - Math.exp(-dt * 2.5);
+      camera.position.lerp(desiredPos, alpha);
+      controls.target.lerp(desiredTarget, alpha);
+      controls.update();
+    } else if (
       autoCamEnabled &&
       !userOverrideRef.current &&
       turnPhase === 'moving' &&

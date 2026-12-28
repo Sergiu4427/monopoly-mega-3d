@@ -14,17 +14,21 @@ import {
   ScrollText,
   Video,
   VideoOff,
+  Volume2,
 } from 'lucide-react';
+import { soundEngine } from '../../audio/soundEngine';
 import { formatMoney } from '../../engine/megaRules';
 import { formatDiceSummary } from '../../engine/turnEngine';
 import { getBackendMode } from '../../services/gameRepository';
 import type { RoomSnapshot } from '../../types/game';
 import { TokenIcon } from '../icons/TokenIcons';
+import { AudioControlPopover } from './AudioControlPopover';
 
 export type HudDrawerKind = 'trade' | 'properties' | 'journal' | 'rules' | null;
 
 interface GameHUDProps {
   snapshot: RoomSnapshot;
+  localPlayerId: string | null;
   readOnly: boolean;
   autoCamEnabled: boolean;
   activeDrawer: HudDrawerKind;
@@ -49,6 +53,7 @@ function isIosSafariLike(): boolean {
 
 export function GameHUD({
   snapshot,
+  localPlayerId,
   readOnly,
   autoCamEnabled,
   activeDrawer,
@@ -62,6 +67,7 @@ export function GameHUD({
 }: GameHUDProps) {
   const { game, players } = snapshot;
   const backendMode = getBackendMode();
+  const isDemo = backendMode === 'demo';
   const activePlayer =
     players.find((p) => p.id === game.current_turn_player_id) ?? players[0] ?? null;
   const diceSummary =
@@ -69,6 +75,7 @@ export function GameHUD({
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showIosTip, setShowIosTip] = useState(false);
+  const [needsAudioUnlock, setNeedsAudioUnlock] = useState(() => soundEngine.needsUnlock());
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -76,7 +83,12 @@ export function GameHUD({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  useEffect(() => {
+    return soundEngine.subscribe(() => setNeedsAudioUnlock(soundEngine.needsUnlock()));
+  }, []);
+
   const handleToggleFullscreen = async () => {
+    soundEngine.playSfx('ui_tap');
     if (document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
       return;
@@ -104,7 +116,10 @@ export function GameHUD({
       <div className="safe-top safe-left pointer-events-auto fixed flex items-center gap-1.5">
         <button
           type="button"
-          onClick={onExitHome}
+          onClick={() => {
+            soundEngine.playSfx('ui_tap');
+            onExitHome();
+          }}
           className="hud-panel inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold text-studio-ink transition hover:bg-white"
           title="Înapoi la pagina principală"
         >
@@ -121,6 +136,18 @@ export function GameHUD({
             {readOnly ? 'Vizionare' : backendMode === 'supabase' ? 'Live' : 'Demo'}
           </span>
         </div>
+
+        {needsAudioUnlock && (
+          <button
+            type="button"
+            id="btn-unlock-audio"
+            onClick={() => void soundEngine.unlock()}
+            className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-xl border border-studio-emerald/30 bg-studio-emerald px-2.5 text-[10px] font-bold text-white shadow-hud transition hover:bg-studio-emeraldDark"
+          >
+            <Volume2 className="h-3.5 w-3.5" />
+            Activează sunetul
+          </button>
+        )}
       </div>
 
       {/* Top-center mini dice summary & last event ticker */}
@@ -145,10 +172,15 @@ export function GameHUD({
       {/* Top-right compact controls */}
       <div className="safe-top safe-right pointer-events-auto fixed flex flex-col items-end gap-1.5">
         <div className="flex items-center gap-1">
+          <AudioControlPopover />
+
           <button
             type="button"
             id="btn-toggle-autocam"
-            onClick={onToggleAutoCam}
+            onClick={() => {
+              soundEngine.playSfx('ui_tap');
+              onToggleAutoCam();
+            }}
             className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-[10px] font-bold shadow-hud backdrop-blur-md transition ${
               autoCamEnabled
                 ? 'border-studio-emerald/30 bg-studio-sage/95 text-studio-emerald'
@@ -164,7 +196,10 @@ export function GameHUD({
           <button
             type="button"
             id="btn-cam-overview"
-            onClick={onOverviewCamera}
+            onClick={() => {
+              soundEngine.playSfx('ui_tap');
+              onOverviewCamera();
+            }}
             className="hud-panel inline-flex h-8 items-center gap-1 rounded-xl px-2 text-[11px] font-bold text-studio-ink transition hover:bg-white"
             title="Vedere Generală"
           >
@@ -176,7 +211,10 @@ export function GameHUD({
             <button
               type="button"
               id="btn-cam-center"
-              onClick={() => onFocusPlayerSpace(activePlayer.position)}
+              onClick={() => {
+                soundEngine.playSfx('ui_tap');
+                onFocusPlayerSpace(activePlayer.position);
+              }}
               className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
               title="Centrare pe jucătorul la rând"
               aria-label="Centrare"
@@ -188,7 +226,10 @@ export function GameHUD({
           <button
             type="button"
             id="btn-open-qr"
-            onClick={onOpenQr}
+            onClick={() => {
+              soundEngine.playSfx('ui_tap');
+              onOpenQr();
+            }}
             className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
             title="Cod QR invitație"
             aria-label="Cod QR invitație"
@@ -220,46 +261,57 @@ export function GameHUD({
       </div>
 
       {/* Left vertical compact player pills (trimmed above bottom-left bar) */}
-      <div className="safe-left pointer-events-auto fixed top-12 flex max-h-[calc(100vh-6.2rem)] flex-col gap-1.5 overflow-y-auto pr-0.5">
+      <div className="safe-top-offset safe-left pointer-events-auto fixed flex max-h-[calc(100dvh-6.2rem)] flex-col gap-1.5 overflow-y-auto pr-0.5">
         {players.map((player) => {
-          const isTurn = player.id === activePlayer?.id && !player.is_bankrupt;
+          const isTurn = player.id === activePlayer?.id && !player.is_bankrupt && game.status === 'active';
+          const isMyTurn = isTurn && (isDemo || (localPlayerId !== null && player.id === localPlayerId));
           return (
             <button
               key={player.id}
               type="button"
-              onClick={() => onFocusPlayerSpace(player.position)}
-              className={`hud-panel flex w-[132px] items-center gap-2 rounded-xl px-2 py-1.5 text-left transition hover:bg-white sm:w-[146px] ${
-                isTurn ? 'ring-2 ring-studio-emerald/70' : ''
+              onClick={() => {
+                soundEngine.playSfx('ui_tap');
+                onFocusPlayerSpace(player.position);
+              }}
+              className={`hud-panel flex w-[136px] flex-col gap-0.5 rounded-xl px-2 py-1.5 text-left transition hover:bg-white sm:w-[152px] ${
+                isTurn ? 'ring-2 ring-studio-emerald/75 bg-white/95' : ''
               } ${player.is_bankrupt ? 'opacity-45 grayscale' : ''}`}
             >
-              <span
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white shadow-sm"
-                style={{ backgroundColor: player.color }}
-              >
-                <TokenIcon type={player.token_type} className="h-3 w-3" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate text-[11px] font-bold text-studio-ink">
-                    {player.name}
-                  </span>
-                  {player.in_jail && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-700" />}
-                  {isTurn && !player.in_jail && (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-studio-emerald" />
-                  )}
-                </div>
-                <div className="flex items-center justify-between text-[10px]">
-                  <span className="font-extrabold text-studio-emerald tabular-nums">
-                    {player.is_bankrupt ? 'Faliment' : formatMoney(player.balance)}
-                  </span>
-                  {player.bus_tickets > 0 && !player.is_bankrupt && (
-                    <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-studio-muted tabular-nums">
-                      <Bus className="h-2.5 w-2.5" />
-                      {player.bus_tickets}
+              <div className="flex w-full items-center gap-2">
+                <span
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white shadow-sm"
+                  style={{ backgroundColor: player.color }}
+                >
+                  <TokenIcon type={player.token_type} className="h-3 w-3" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[11px] font-bold text-studio-ink">
+                      {player.name}
                     </span>
-                  )}
+                    {player.in_jail && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-700" />}
+                    {isTurn && !player.in_jail && (
+                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-studio-emerald" />
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-extrabold text-studio-emerald tabular-nums">
+                      {player.is_bankrupt ? 'Faliment' : formatMoney(player.balance)}
+                    </span>
+                    {player.bus_tickets > 0 && !player.is_bankrupt && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-studio-muted tabular-nums">
+                        <Bus className="h-2.5 w-2.5" />
+                        {player.bus_tickets}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
+              {isTurn && (
+                <div className="truncate rounded-md bg-studio-sage/75 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-studio-emerald">
+                  {isMyTurn ? 'Tura ta' : `Tura lui ${player.name}`}
+                </div>
+              )}
             </button>
           );
         })}
@@ -282,7 +334,10 @@ export function GameHUD({
               key={item.id}
               type="button"
               id={`btn-drawer-${item.id}`}
-              onClick={() => onToggleDrawer(item.id)}
+              onClick={() => {
+                soundEngine.playSfx('ui_tap');
+                onToggleDrawer(item.id);
+              }}
               className={`relative inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[10px] font-bold shadow-hud transition ${
                 active
                   ? 'border-studio-emerald bg-studio-emerald text-white'

@@ -10,10 +10,11 @@ import {
   PROPERTY_BY_KEY,
   STARTING_MONEY,
 } from '../data/megaRomaniaBoard';
-import { formatMoney, isPropertyTradable } from '../engine/megaRules';
+import { formatMoney, getGroupOwnership, isPropertyTradable } from '../engine/megaRules';
 import { continueAfterAction, type TurnMutationResult } from '../engine/turnEngine';
 import type {
   AuctionRecord,
+  FloatingBadge,
   GameRecord,
   MatchHistoryEntry,
   PlayerRecord,
@@ -1059,6 +1060,48 @@ export async function acceptLiveTrade(
   const txAmount = Math.abs(trade.offer_cash - trade.request_cash);
   const txDesc = `Schimb acceptat${summaryParts.length > 0 ? `: ${summaryParts.join(' ↔ ')}` : ''}`;
 
+  const simulatedProps = snapshot.properties.map((p) => {
+    if (trade.offer_properties.includes(p.property_key)) {
+      return { ...p, owner_player_id: to.id, updated_at: nowIso };
+    }
+    if (trade.request_properties.includes(p.property_key)) {
+      return { ...p, owner_player_id: from.id, updated_at: nowIso };
+    }
+    return p;
+  });
+
+  const existingBadges = snapshot.game.dice_state.badges ? [...snapshot.game.dice_state.badges] : [];
+  const newBadges: FloatingBadge[] = [];
+  const addMonopolyIfCompleted = (
+    playerId: string,
+    receivedKeys: readonly string[],
+  ) => {
+    const seenGroups = new Set<string>();
+    for (const key of receivedKeys) {
+      const sp = PROPERTY_BY_KEY.get(key);
+      if (!sp?.colorGroup || seenGroups.has(sp.colorGroup)) continue;
+      seenGroups.add(sp.colorGroup);
+      const before = getGroupOwnership(sp.colorGroup, playerId, snapshot.properties);
+      const after = getGroupOwnership(sp.colorGroup, playerId, simulatedProps);
+      if (!before.hasFullMonopoly && after.hasFullMonopoly) {
+        newBadges.push({
+          id: createUuid(),
+          playerId,
+          text: 'MONOPOL!',
+          tone: 'gold',
+          spaceIndex: sp.index,
+          createdAt: nowIso,
+        });
+      }
+    }
+  };
+  addMonopolyIfCompleted(to.id, trade.offer_properties);
+  addMonopolyIfCompleted(from.id, trade.request_properties);
+  const nextDiceState = {
+    ...snapshot.game.dice_state,
+    badges: [...existingBadges, ...newBadges].slice(-8),
+  };
+
   if (getBackendMode() === 'supabase' && supabase) {
     await Promise.all([
       supabase
@@ -1094,6 +1137,7 @@ export async function acceptLiveTrade(
       supabase
         .from('mm3d_games')
         .update({
+          dice_state: nextDiceState,
           last_event: {
             id: createUuid(),
             type: 'trade_accepted',
@@ -1148,6 +1192,7 @@ export async function acceptLiveTrade(
 
   const game = db.games.find((g) => g.id === gameId);
   if (game) {
+    game.dice_state = nextDiceState;
     game.last_event = {
       id: createUuid(),
       type: 'trade_accepted',
@@ -1483,6 +1528,28 @@ export async function finalizeLiveAuction(
         type: 'auction_won',
         description: `${winner.name} a câștigat licitația pentru ${space?.name ?? completedAuction.property_key} (${formatMoney(completedAuction.current_bid)}).`,
       });
+      const badges = mutation.game.dice_state.badges ? [...mutation.game.dice_state.badges] : [];
+      badges.push({
+        id: createUuid(),
+        playerId: winner.id,
+        text: `-${formatMoney(completedAuction.current_bid)}`,
+        tone: 'negative',
+        createdAt: nowIso,
+      });
+      if (space?.colorGroup) {
+        const ownership = getGroupOwnership(space.colorGroup, winner.id, mutation.properties);
+        if (ownership.hasFullMonopoly) {
+          badges.push({
+            id: createUuid(),
+            playerId: winner.id,
+            text: 'MONOPOL!',
+            tone: 'gold',
+            spaceIndex: space.index,
+            createdAt: nowIso,
+          });
+        }
+      }
+      mutation.game.dice_state.badges = badges.slice(-8);
       mutation.game.last_event = {
         id: createUuid(),
         type: 'auction_won',

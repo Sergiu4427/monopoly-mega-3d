@@ -7,6 +7,7 @@ import {
   Plus,
   Users,
 } from 'lucide-react';
+import { soundEngine } from '../../audio/soundEngine';
 import { PLAYER_COLORS, PLAYER_TOKENS, STARTING_MONEY } from '../../data/megaRomaniaBoard';
 import {
   createRoom,
@@ -118,6 +119,7 @@ export function HomeScreen({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    void soundEngine.unlock();
     setFormError(null);
     setSubmitting(true);
     try {
@@ -138,6 +140,7 @@ export function HomeScreen({
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    void soundEngine.unlock();
     setFormError(null);
     setSubmitting(true);
     try {
@@ -156,6 +159,7 @@ export function HomeScreen({
   };
 
   const handleLaunchShowcase = async () => {
+    void soundEngine.unlock();
     setFormError(null);
     setSubmitting(true);
     try {
@@ -216,7 +220,7 @@ export function HomeScreen({
 
             <div className="flex items-center justify-between rounded-xl border border-studio-border bg-studio-cream px-3 py-1.5 text-[11px] text-studio-muted">
               <span className="truncate">{backendMode === 'supabase' ? 'Sincronizare realtime activă' : 'Configurează .env.local pentru Supabase'}</span>
-              <span className="ml-2 shrink-0 font-semibold text-studio-ink">v0.1</span>
+              <span className="ml-2 shrink-0 font-semibold text-studio-ink">v1.0.0</span>
             </div>
           </div>
         </section>

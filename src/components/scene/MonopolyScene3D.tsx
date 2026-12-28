@@ -1,16 +1,18 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Environment, Lightformer } from '@react-three/drei';
 import * as THREE from 'three';
-import type { DiceState, PlayerRecord, PropertyStateRecord, TurnPhase } from '../../types/game';
+import type { DiceState, GameStatus, PlayerRecord, PropertyStateRecord, TurnPhase } from '../../types/game';
 import { Board3D } from './Board3D';
 import { Buildings3D } from './Buildings3D';
 import { CameraRig, type CameraCommand } from './CameraRig';
 import { Dice3D } from './Dice3D';
 import { PlayerTokens3D } from './PlayerTokens3D';
 import { SceneErrorBoundary } from './SceneErrorBoundary';
+import { VictoryParticles3D } from './VictoryParticles3D';
 
 interface MonopolyScene3DProps {
+  gameStatus: GameStatus;
   players: PlayerRecord[];
   properties: PropertyStateRecord[];
   currentTurnPlayerId: string | null;
@@ -27,6 +29,7 @@ interface MonopolyScene3DProps {
 }
 
 export function MonopolyScene3D({
+  gameStatus,
   players,
   properties,
   currentTurnPlayerId,
@@ -42,11 +45,20 @@ export function MonopolyScene3D({
   onMoveComplete,
 }: MonopolyScene3DProps) {
   const movingTokenPosRef = useRef<THREE.Vector3 | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
   const activePlayer = players.find((p) => p.id === currentTurnPlayerId) ?? players[0] ?? null;
+  const isFinished = gameStatus === 'finished';
   const isOverviewAction =
     diceState.pendingAction?.type === 'choose_triple_destination' ||
     diceState.pendingAction?.type === 'choose_auction_property' ||
     diceState.pendingAction?.type === 'choose_bus_destination';
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, []);
 
   return (
     <SceneErrorBoundary>
@@ -59,6 +71,17 @@ export function MonopolyScene3D({
             antialias: true,
             powerPreference: 'high-performance',
             preserveDrawingBuffer: false,
+          }}
+          onCreated={({ gl }) => {
+            const canvas = gl.domElement;
+            const onContextLost = (event: Event) => {
+              event.preventDefault();
+            };
+            canvas.addEventListener('webglcontextlost', onContextLost, false);
+            cleanupRef.current = () => {
+              canvas.removeEventListener('webglcontextlost', onContextLost, false);
+              gl.dispose();
+            };
           }}
         >
           <color attach="background" args={['#E7DEC9']} />
@@ -116,7 +139,11 @@ export function MonopolyScene3D({
             highlightTone={highlightTone}
             onSelectSpace={onSelectSpace}
           />
-          <Buildings3D properties={properties} players={players} />
+          <Buildings3D
+            properties={properties}
+            players={players}
+            badges={diceState.badges ?? []}
+          />
           <Dice3D
             diceState={diceState}
             isRollingPhase={turnPhase === 'rolling'}
@@ -130,12 +157,14 @@ export function MonopolyScene3D({
             movingTokenPosRef={movingTokenPosRef}
             onMoveComplete={onMoveComplete}
           />
+          {isFinished && <VictoryParticles3D />}
           <CameraRig
             command={cameraCommand}
             autoCamEnabled={autoCamEnabled}
             turnPhase={turnPhase}
             activePlayerSpaceIndex={activePlayer?.position ?? 0}
             isOverviewAction={isOverviewAction}
+            isFinished={isFinished}
             movingTokenPosRef={movingTokenPosRef}
           />
         </Canvas>

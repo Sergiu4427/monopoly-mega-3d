@@ -7,7 +7,7 @@ import {
   PROPERTY_BY_KEY,
   STARTING_MONEY,
 } from '../data/megaRomaniaBoard';
-import type { ColorGroup, PropertyStateRecord } from '../types/game';
+import type { ColorGroup, PlayerRecord, PropertyStateRecord } from '../types/game';
 
 export { BOARD_SIZE, DEPOT_COST, PASS_START_BONUS, STARTING_MONEY };
 
@@ -464,3 +464,72 @@ export function isPropertyTradable(
   }
   return { allowed: true };
 }
+
+export interface PlayerNetWorthSummary {
+  netWorth: number;
+  propertyCount: number;
+  housesCount: number;
+  hotelsCount: number;
+  skyscrapersCount: number;
+  depotsCount: number;
+  totalBuildings: number;
+}
+
+export function calculatePlayerNetWorth(
+  player: Pick<PlayerRecord, 'id' | 'balance' | 'is_bankrupt'>,
+  propertiesState: readonly PropertyStateRecord[],
+): PlayerNetWorthSummary {
+  if (player.is_bankrupt) {
+    return {
+      netWorth: 0,
+      propertyCount: 0,
+      housesCount: 0,
+      hotelsCount: 0,
+      skyscrapersCount: 0,
+      depotsCount: 0,
+      totalBuildings: 0,
+    };
+  }
+
+  let netWorth = Math.max(0, player.balance);
+  let propertyCount = 0;
+  let housesCount = 0;
+  let hotelsCount = 0;
+  let skyscrapersCount = 0;
+  let depotsCount = 0;
+
+  for (const space of OWNABLE_PROPERTIES) {
+    const state = findPropertyState(space.key, propertiesState);
+    if (!state || state.owner_player_id !== player.id) continue;
+
+    propertyCount += 1;
+    netWorth += state.is_mortgaged ? (space.mortgageValue ?? 0) : (space.price ?? 0);
+
+    if (space.kind === 'street' && state.houses > 0) {
+      netWorth += state.houses * (space.houseCost ?? 0);
+      if (state.houses <= 4) {
+        housesCount += state.houses;
+      } else if (state.houses === 5) {
+        hotelsCount += 1;
+      } else {
+        skyscrapersCount += 1;
+      }
+    }
+
+    if (space.kind === 'airport' && state.has_depot) {
+      netWorth += space.depotCost ?? DEPOT_COST;
+      depotsCount += 1;
+    }
+  }
+
+  return {
+    netWorth,
+    propertyCount,
+    housesCount,
+    hotelsCount,
+    skyscrapersCount,
+    depotsCount,
+    totalBuildings: housesCount + hotelsCount + skyscrapersCount + depotsCount,
+  };
+}
+

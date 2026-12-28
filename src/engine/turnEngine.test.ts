@@ -6,9 +6,11 @@ import {
   JAIL_SPACE_INDEX,
   applyAutoLiquidate,
   applyBankruptcy,
+  applyBuyProperty,
   applyCardAck,
   applyPaymentAction,
   applyPostRollMovement,
+  applyPropertyAction,
   applyTripleDestination,
   continueAfterAction,
   formatDiceSummary,
@@ -340,5 +342,50 @@ describe('turnEngine — Solvency Guard, sortare crescătoare, faliment & victor
     expect(result.properties.find((p) => p.property_key === 'prop_01_dacia')?.owner_player_id).toBe('p2');
     expect(result.game.status).toBe('finished');
     expect(result.game.winner_player_id).toBe('p2');
+  });
+
+  it('emite badge-uri aurii MONOPOL! la cumpărarea ultimei străzi și ZGÂRIE-NORI! la construire nivel 6', () => {
+    const buySnap = makeSnapshot({
+      players: [{ id: 'p1', name: 'Andrei', balance: 1000, position: 4 }],
+      propOverrides: {
+        prop_01_dacia: { owner_player_id: 'p1' },
+        prop_03_decebal: { owner_player_id: 'p1' },
+      },
+      gameOverrides: {
+        turn_phase: 'action_required',
+        dice_state: {
+          pendingAction: {
+            type: 'buy_or_auction',
+            propertyKey: 'prop_04_republicii_oradea',
+            price: 60,
+            spaceIndex: 4,
+          },
+        },
+      },
+    });
+
+    const bought = applyBuyProperty(buySnap);
+    expect(
+      bought.game.dice_state.badges?.some(
+        (b) => b.text === 'MONOPOL!' && b.tone === 'gold' && b.spaceIndex === 4,
+      ),
+    ).toBe(true);
+
+    const buildSnap = makeSnapshot({
+      players: [{ id: 'p1', name: 'Andrei', balance: 1000 }],
+      propOverrides: {
+        prop_01_dacia: { owner_player_id: 'p1', houses: 5 },
+        prop_03_decebal: { owner_player_id: 'p1', houses: 5 },
+        prop_04_republicii_oradea: { owner_player_id: 'p1', houses: 5 },
+      },
+    });
+
+    const built = applyPropertyAction(buildSnap, 'p1', 'prop_01_dacia', 'build');
+    expect(built.game.last_event?.type).toBe('building_built');
+    expect(
+      built.game.dice_state.badges?.some(
+        (b) => b.text === 'ZGÂRIE-NORI!' && b.tone === 'gold' && b.spaceIndex === 1,
+      ),
+    ).toBe(true);
   });
 });

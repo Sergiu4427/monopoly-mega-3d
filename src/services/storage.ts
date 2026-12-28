@@ -6,6 +6,7 @@ export const STORAGE_KEYS = {
   history: 'mm3d_v1_history',
   demoDb: 'mm3d_v1_demo_db',
   activeSession: 'mm3d_v1_active_session',
+  audioPrefs: 'mm3d_v1_audio_prefs',
 } as const;
 
 function hasLocalStorage(): boolean {

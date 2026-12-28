@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock, Gavel, ShieldAlert, Zap } from 'lucide-react';
+import { soundEngine } from '../../audio/soundEngine';
 import { COLOR_GROUP_META, PROPERTY_BY_KEY } from '../../data/megaRomaniaBoard';
 import { formatMoney } from '../../engine/megaRules';
 import { getBackendMode } from '../../services/gameRepository';
@@ -43,19 +44,27 @@ export function AuctionPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const finalizingRef = useRef(false);
+  const lastTickSecRef = useRef<number | null>(null);
 
   useEffect(() => {
     setManualBid(String(auction.current_bid + 20));
+    lastTickSecRef.current = null;
   }, [auction.current_bid]);
 
   useEffect(() => {
     finalizingRef.current = false;
+    lastTickSecRef.current = null;
   }, [auction.id]);
 
   useEffect(() => {
     const tick = () => {
       const left = Math.max(0, new Date(auction.ends_at).getTime() - Date.now());
       setRemainingMs(left);
+      const secCeil = Math.ceil(left / 1000);
+      if (left > 0 && secCeil <= 3 && secCeil >= 1 && lastTickSecRef.current !== secCeil) {
+        lastTickSecRef.current = secCeil;
+        soundEngine.playSfx('auction_tick');
+      }
       if (left <= 0 && !finalizingRef.current) {
         finalizingRef.current = true;
         void onFinalize();

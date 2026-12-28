@@ -9,6 +9,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { soundEngine } from '../../audio/soundEngine';
 import { PLAYER_TOKENS } from '../../data/megaRomaniaBoard';
 import { addLocalDemoPlayer, getBackendMode, startGame } from '../../services/gameRepository';
 import { getClientToken } from '../../services/storage';
@@ -46,6 +47,7 @@ export function LobbyScreen({ snapshot, onUpdated, onLeave }: LobbyScreenProps) 
   };
 
   const handleAddDemoPlayer = async () => {
+    void soundEngine.unlock();
     setError(null);
     setBusy(true);
     try {
@@ -59,6 +61,7 @@ export function LobbyScreen({ snapshot, onUpdated, onLeave }: LobbyScreenProps) 
   };
 
   const handleStart = async () => {
+    void soundEngine.unlock();
     setError(null);
     setBusy(true);
     try {

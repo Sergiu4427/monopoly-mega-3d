@@ -11,6 +11,7 @@ import {
 } from '../data/megaRomaniaBoard';
 import {
   advancePosition,
+  calculatePlayerNetWorth,
   calculateRent,
   canBuildDepot,
   canBuildOnStreet,
@@ -234,5 +235,33 @@ describe('Motor de reguli Monopoly Mega România', () => {
     expect(formatMoney(-150)).toBe('-M150');
     expect(getUnmortgageCost(100)).toBe(110);
     expect(getUnmortgageCost(75)).toBe(83);
+  });
+
+  it('calculează averea netă și numărul de clădiri pentru clasamentul final', () => {
+    const state = makeState({
+      prop_01_dacia: { owner_player_id: 'p1', houses: 5 }, // preț 60 + 5*50 = 310 (1 hotel)
+      prop_03_decebal: { owner_player_id: 'p1', houses: 2 }, // preț 60 + 2*50 = 160 (2 case)
+      prop_04_republicii_oradea: { owner_player_id: 'p1', houses: 6 }, // preț 60 + 6*50 = 360 (1 zgârie-nori)
+      prop_06_airport_iasi: { owner_player_id: 'p1', has_depot: true }, // preț 200 + 100 = 300 (1 depozit)
+      prop_10_gas: { owner_player_id: 'p1', is_mortgaged: true }, // ipotecă 75
+    });
+
+    const summary = calculatePlayerNetWorth(
+      { id: 'p1', balance: 500, is_bankrupt: false },
+      state,
+    );
+    expect(summary).toEqual({
+      netWorth: 500 + 310 + 160 + 360 + 300 + 75,
+      propertyCount: 5,
+      housesCount: 2,
+      hotelsCount: 1,
+      skyscrapersCount: 1,
+      depotsCount: 1,
+      totalBuildings: 5,
+    });
+
+    expect(
+      calculatePlayerNetWorth({ id: 'p2', balance: 200, is_bankrupt: true }, state).netWorth,
+    ).toBe(0);
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
+import { soundEngine } from '../../audio/soundEngine';
 import type { FloatingBadge, MoveTrace, PlayerRecord, TokenType } from '../../types/game';
 import { BOARD_TOP_Y, getSpaceTransform, getTokenSlotOffsets, localToWorld } from './boardLayout';
 
@@ -226,6 +227,7 @@ function SingleToken({
 }: SingleTokenProps) {
   const groupRef = useRef<THREE.Group>(null);
   const pulseRef = useRef<THREE.Mesh>(null);
+  const pulseMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const posRef = useRef(new THREE.Vector3(...targetPosition));
 
   const hopState = useRef<{
@@ -278,6 +280,9 @@ function SingleToken({
     };
     posRef.current.copy(startPoint);
     movingTokenPosRef.current = startPoint.clone();
+    if (!activeTrace.directJump) {
+      soundEngine.playSfx('pawn_hop', { stepIndex: 0 });
+    }
   }, [activeTrace, player.id, player.in_jail, targetPosition, movingTokenPosRef]);
 
   useFrame((state, delta) => {
@@ -307,6 +312,8 @@ function SingleToken({
             if (hop.moveId) {
               onMoveComplete(hop.moveId);
             }
+          } else if (!hop.directJump) {
+            soundEngine.playSfx('pawn_hop', { stepIndex: hop.stepIndex });
           }
         }
       } else {
@@ -319,8 +326,12 @@ function SingleToken({
 
     const pulse = pulseRef.current;
     if (pulse && isActiveTurn) {
-      const s = 1 + Math.sin(state.clock.elapsedTime * 3.8) * 0.14;
+      const wave = (Math.sin(state.clock.elapsedTime * 3.8) + 1) / 2;
+      const s = 1.0 + wave * 0.24;
       pulse.scale.set(s, s, 1);
+      if (pulseMatRef.current) {
+        pulseMatRef.current.opacity = 0.72 - wave * 0.36;
+      }
     }
   });
 
@@ -337,10 +348,22 @@ function SingleToken({
       </mesh>
 
       {isActiveTurn && (
-        <mesh ref={pulseRef} position={[0, 0.014, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.215, 0.275, 28]} />
-          <meshBasicMaterial color={player.color} transparent opacity={0.72} depthWrite={false} />
-        </mesh>
+        <>
+          <mesh position={[0, 0.013, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.205, 0.245, 28]} />
+            <meshBasicMaterial color={player.color} transparent opacity={0.9} depthWrite={false} />
+          </mesh>
+          <mesh ref={pulseRef} position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.245, 0.305, 28]} />
+            <meshBasicMaterial
+              ref={pulseMatRef}
+              color={player.color}
+              transparent
+              opacity={0.62}
+              depthWrite={false}
+            />
+          </mesh>
+        </>
       )}
 
       <SilverTokenGeometry type={player.token_type} />
@@ -354,11 +377,13 @@ function SingleToken({
         >
           <div
             className={`floating-badge whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-extrabold shadow-hud ${
-              badge.tone === 'positive'
-                ? 'bg-[#1D5B3A] text-white'
-                : badge.tone === 'negative'
-                  ? 'bg-[#B91C1C] text-white'
-                  : 'bg-[#1E2A22] text-white'
+              badge.tone === 'gold'
+                ? 'bg-gradient-to-r from-[#D97706] to-[#B45309] text-white'
+                : badge.tone === 'positive'
+                  ? 'bg-[#1D5B3A] text-white'
+                  : badge.tone === 'negative'
+                    ? 'bg-[#B91C1C] text-white'
+                    : 'bg-[#1E2A22] text-white'
             }`}
           >
             {badge.text}
@@ -390,7 +415,9 @@ export function PlayerTokens3D({
   const [activeBadges, setActiveBadges] = useState<FloatingBadge[]>([]);
 
   useEffect(() => {
-    const fresh = badges.filter((b) => !seenBadgeIds.current.has(b.id));
+    const fresh = badges.filter(
+      (b) => (b.spaceIndex === undefined || b.spaceIndex === null) && !seenBadgeIds.current.has(b.id),
+    );
     if (fresh.length === 0) return;
     fresh.forEach((b) => seenBadgeIds.current.add(b.id));
     setActiveBadges((prev) => [...prev, ...fresh]);

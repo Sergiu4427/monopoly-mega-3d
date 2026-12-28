@@ -36,6 +36,7 @@ import {
   canUnmortgageProperty,
   checkSolvency,
   formatMoney,
+  getGroupOwnership,
   getLiquidationOptions,
 } from './megaRules';
 
@@ -107,6 +108,7 @@ function pushBadge(
   text: string,
   tone: FloatingBadge['tone'],
   nowIso: string,
+  spaceIndex?: number | null,
 ): void {
   const existing = diceState.badges ?? [];
   const badge: FloatingBadge = {
@@ -114,9 +116,10 @@ function pushBadge(
     playerId,
     text,
     tone,
+    ...(spaceIndex !== undefined && spaceIndex !== null ? { spaceIndex } : {}),
     createdAt: nowIso,
   };
-  diceState.badges = [...existing.slice(-5), badge];
+  diceState.badges = [...existing.slice(-7), badge];
 }
 
 function setLastEvent(
@@ -1526,6 +1529,12 @@ export function applyBuyProperty(
     description: `${player.name} a cumpărat ${space?.name ?? action.propertyKey}.`,
   });
   pushBadge(result.game.dice_state, player.id, `-${formatMoney(action.price)}`, 'negative', nowIso);
+  if (space?.colorGroup) {
+    const ownership = getGroupOwnership(space.colorGroup, player.id, result.properties);
+    if (ownership.hasFullMonopoly) {
+      pushBadge(result.game.dice_state, player.id, 'MONOPOL!', 'gold', nowIso, space.index);
+    }
+  }
   setLastEvent(
     result.game,
     'property_bought',
@@ -1826,6 +1835,27 @@ export function applyPropertyAction(
       description: `${player.name} a construit pe ${space.name} (nivel ${check.targetLevel}).`,
     });
     pushBadge(result.game.dice_state, player.id, `-${formatMoney(cost)}`, 'negative', nowIso);
+    const buildBadgeText =
+      check.targetLevel === 6
+        ? 'ZGÂRIE-NORI!'
+        : check.targetLevel === 5
+          ? 'HOTEL!'
+          : '+1 CASĂ';
+    pushBadge(result.game.dice_state, player.id, buildBadgeText, 'gold', nowIso, space.index);
+    setLastEvent(
+      result.game,
+      'building_built',
+      `${player.name} a construit ${
+        check.targetLevel === 6
+          ? 'un Zgârie-nori'
+          : check.targetLevel === 5
+            ? 'un Hotel'
+            : `o casă (nivel ${check.targetLevel})`
+      } pe ${space.name}.`,
+      player.id,
+      space.index,
+      nowIso,
+    );
     return result;
   }
 
@@ -1864,6 +1894,15 @@ export function applyPropertyAction(
       description: `${player.name} a construit un Depozit pe ${space.name}.`,
     });
     pushBadge(result.game.dice_state, player.id, `-${formatMoney(cost)}`, 'negative', nowIso);
+    pushBadge(result.game.dice_state, player.id, 'DEPOZIT 2×!', 'gold', nowIso, space.index);
+    setLastEvent(
+      result.game,
+      'building_built',
+      `${player.name} a construit un Depozit (2×) pe ${space.name}.`,
+      player.id,
+      space.index,
+      nowIso,
+    );
     return result;
   }
 

@@ -54,6 +54,10 @@
   top: max(0.5rem, env(safe-area-inset-top));
 }
 
+.safe-top-offset {
+  top: calc(max(0.5rem, env(safe-area-inset-top)) + 2.5rem);
+}
+
 .safe-bottom {
   bottom: max(0.5rem, env(safe-area-inset-bottom));
 }

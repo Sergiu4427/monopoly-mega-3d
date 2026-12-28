@@ -99,7 +99,8 @@ export interface FloatingBadge {
   id: string;
   playerId: string;
   text: string;
-  tone: 'positive' | 'negative' | 'neutral';
+  tone: 'positive' | 'negative' | 'neutral' | 'gold';
+  spaceIndex?: number | null;
   createdAt: string;
 }
 
