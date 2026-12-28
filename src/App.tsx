@@ -25,7 +25,7 @@ import {
   PLAYER_COLORS,
   STARTING_MONEY,
 } from './data/megaRomaniaBoard';
-import type { PropertyManageAction } from './engine/turnEngine';
+import { hasActiveAuctionLock, type PropertyManageAction } from './engine/turnEngine';
 import {
   acceptLiveTrade,
   cancelLiveTrade,
@@ -178,12 +178,17 @@ export function App() {
 
   // Safety timeouts for rolling/moving animations
   useEffect(() => {
-    if (!snapshot || !canActAsTurnPlayer) return;
+    if (!snapshot || !canActAsTurnPlayer || hasActiveAuctionLock(snapshot)) return;
     if (snapshot.game.turn_phase === 'rolling' && snapshot.game.dice_state.rollId) {
       const rollId = snapshot.game.dice_state.rollId;
       const t = window.setTimeout(() => {
         const cur = snapshotRef.current;
-        if (cur?.game.turn_phase === 'rolling' && cur.game.dice_state.rollId === rollId) {
+        if (
+          cur &&
+          !hasActiveAuctionLock(cur) &&
+          cur.game.turn_phase === 'rolling' &&
+          cur.game.dice_state.rollId === rollId
+        ) {
           void completeRollAnimation(cur, rollId).then((res) => res && setSnapshot(res));
         }
       }, 2600);
@@ -193,7 +198,12 @@ export function App() {
       const moveId = snapshot.game.dice_state.moveTrace.moveId;
       const t = window.setTimeout(() => {
         const cur = snapshotRef.current;
-        if (cur?.game.turn_phase === 'moving' && cur.game.dice_state.moveTrace?.moveId === moveId) {
+        if (
+          cur &&
+          !hasActiveAuctionLock(cur) &&
+          cur.game.turn_phase === 'moving' &&
+          cur.game.dice_state.moveTrace?.moveId === moveId
+        ) {
           void completeMoveAnimation(cur, moveId).then((res) => res && setSnapshot(res));
         }
       }, 3200);
@@ -290,30 +300,36 @@ export function App() {
     setCameraCommand({ id: cmdCounter.current, mode: 'focus_space', spaceIndex });
   }, []);
 
+  const turnPhase = snapshot?.game.turn_phase ?? null;
+  const pendingAction = snapshot?.game.dice_state.pendingAction ?? null;
+  const activePos = activePlayer?.position ?? 0;
+  const propsRefForHighlight = snapshot?.properties ?? null;
+
   const highlightConfig = useMemo<{
     spaces: ReadonlySet<number> | null;
     tone: 'triple' | 'auction' | 'bus';
   }>(() => {
-    if (!snapshot || !canActAsTurnPlayer || snapshot.game.turn_phase !== 'action_required') {
+    if (!canActAsTurnPlayer || turnPhase !== 'action_required' || !pendingAction) {
       return { spaces: null, tone: 'triple' };
     }
-    const action = snapshot.game.dice_state.pendingAction;
-    if (action?.type === 'choose_triple_destination') {
+    if (pendingAction.type === 'choose_triple_destination') {
       return { spaces: new Set(BOARD_SPACES.map((s) => s.index)), tone: 'triple' };
     }
-    if (action?.type === 'choose_auction_property') {
+    if (pendingAction.type === 'choose_auction_property' && propsRefForHighlight) {
       const set = new Set<number>();
       for (const prop of OWNABLE_PROPERTIES) {
-        const st = snapshot.properties.find((p) => p.property_key === prop.key);
+        const st = propsRefForHighlight.find((p) => p.property_key === prop.key);
         if (!st || st.owner_player_id === null) set.add(prop.index);
       }
       return { spaces: set, tone: 'auction' };
     }
-    if (action?.type === 'choose_bus_destination' && activePlayer) {
-      return { spaces: new Set(getBusTicketValidSpaces(activePlayer.position)), tone: 'bus' };
+    if (pendingAction.type === 'choose_bus_destination') {
+      return { spaces: new Set(getBusTicketValidSpaces(activePos)), tone: 'bus' };
     }
     return { spaces: null, tone: 'triple' };
-  }, [snapshot, canActAsTurnPlayer, activePlayer]);
+  }, [canActAsTurnPlayer, turnPhase, pendingAction, propsRefForHighlight, activePos]);
+
+  const stableDiceState = useMemo(() => snapshot?.game.dice_state ?? null, [snapshot?.game.dice_state]);
 
   const handleSelectSpace = useCallback(
     (spaceIndex: number) => {
@@ -348,7 +364,9 @@ export function App() {
   const handleRollComplete = useCallback(
     (rollId: string) => {
       const cur = snapshotRef.current;
-      if (!cur || cur.game.turn_phase !== 'rolling' || !canActAsTurnPlayer) return;
+      if (!cur || hasActiveAuctionLock(cur) || cur.game.turn_phase !== 'rolling' || !canActAsTurnPlayer) {
+        return;
+      }
       void completeRollAnimation(cur, rollId).then((res) => res && setSnapshot(res));
     },
     [canActAsTurnPlayer],
@@ -357,7 +375,9 @@ export function App() {
   const handleMoveComplete = useCallback(
     (moveId: string) => {
       const cur = snapshotRef.current;
-      if (!cur || cur.game.turn_phase !== 'moving' || !canActAsTurnPlayer) return;
+      if (!cur || hasActiveAuctionLock(cur) || cur.game.turn_phase !== 'moving' || !canActAsTurnPlayer) {
+        return;
+      }
       void completeMoveAnimation(cur, moveId).then((res) => res && setSnapshot(res));
     },
     [canActAsTurnPlayer],
@@ -431,7 +451,7 @@ export function App() {
             properties={snapshot.properties}
             currentTurnPlayerId={snapshot.game.current_turn_player_id}
             turnPhase={snapshot.game.turn_phase}
-            diceState={snapshot.game.dice_state}
+            diceState={stableDiceState ?? snapshot.game.dice_state}
             selectedSpaceIndex={selectedSpaceIndex}
             selectableSpaces={highlightConfig.spaces}
             highlightTone={highlightConfig.tone}

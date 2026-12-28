@@ -174,6 +174,7 @@ export interface DiceState {
   numericSum?: number;
   extraRollGranted?: boolean;
   pendingFollowUp?: 'mr_monopoly' | 'bus' | null;
+  pending_speed_die_action?: 'mr_monopoly' | 'bus' | null;
   pendingAction?: PendingTurnAction | null;
   moveTrace?: MoveTrace | null;
   moveSource?: MoveSource;

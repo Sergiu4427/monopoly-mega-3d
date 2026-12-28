@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
@@ -216,7 +216,7 @@ interface SingleTokenProps {
   visibleBadges: FloatingBadge[];
 }
 
-function SingleToken({
+const SingleToken = memo(function SingleToken({
   player,
   targetPosition,
   isActiveTurn,
@@ -229,6 +229,7 @@ function SingleToken({
   const pulseRef = useRef<THREE.Mesh>(null);
   const pulseMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const posRef = useRef(new THREE.Vector3(...targetPosition));
+  const scratchTargetRef = useRef(new THREE.Vector3());
 
   const hopState = useRef<{
     moveId: string | null;
@@ -237,6 +238,7 @@ function SingleToken({
     stepElapsed: number;
     stepDuration: number;
     directJump: boolean;
+    isLongGlide: boolean;
     completed: boolean;
   }>({
     moveId: null,
@@ -245,6 +247,7 @@ function SingleToken({
     stepElapsed: 0,
     stepDuration: 0.14,
     directJump: false,
+    isLongGlide: false,
     completed: true,
   });
 
@@ -253,10 +256,15 @@ function SingleToken({
     if (hopState.current.moveId === activeTrace.moveId) return;
 
     const startPoint = getSpaceCenterWorld(activeTrace.from, false);
+    const isLongGlide = Boolean(activeTrace.directJump || activeTrace.path.length > 15);
     const points: THREE.Vector3[] = [startPoint];
 
-    if (activeTrace.directJump) {
-      points.push(getSpaceCenterWorld(activeTrace.to, player.in_jail));
+    if (isLongGlide) {
+      points.push(
+        activeTrace.directJump
+          ? getSpaceCenterWorld(activeTrace.to, player.in_jail)
+          : new THREE.Vector3(...targetPosition),
+      );
     } else {
       activeTrace.path.forEach((idx, i) => {
         const isLast = i === activeTrace.path.length - 1;
@@ -265,8 +273,10 @@ function SingleToken({
     }
 
     const totalHops = Math.max(1, points.length - 1);
-    const stepDuration = activeTrace.directJump
-      ? 0.65
+    const stepDuration = isLongGlide
+      ? activeTrace.directJump
+        ? 0.72
+        : 1.18
       : Math.min(0.16, Math.max(0.06, 1.35 / totalHops));
 
     hopState.current = {
@@ -276,11 +286,18 @@ function SingleToken({
       stepElapsed: 0,
       stepDuration,
       directJump: Boolean(activeTrace.directJump),
+      isLongGlide,
       completed: false,
     };
     posRef.current.copy(startPoint);
-    movingTokenPosRef.current = startPoint.clone();
-    if (!activeTrace.directJump) {
+    if (!movingTokenPosRef.current) {
+      movingTokenPosRef.current = startPoint.clone();
+    } else {
+      movingTokenPosRef.current.copy(startPoint);
+    }
+    if (isLongGlide) {
+      soundEngine.playSfx('pawn_swoosh');
+    } else {
       soundEngine.playSfx('pawn_hop', { stepIndex: 0 });
     }
   }, [activeTrace, player.id, player.in_jail, targetPosition, movingTokenPosRef]);
@@ -296,12 +313,17 @@ function SingleToken({
         const from = hop.waypoints[hop.stepIndex];
         const to = hop.waypoints[hop.stepIndex + 1];
         const t = Math.min(1, hop.stepElapsed / hop.stepDuration);
+        const eased = hop.isLongGlide ? t * t * (3 - 2 * t) : t;
 
-        posRef.current.lerpVectors(from, to, t);
-        const arcHeight = hop.directJump ? 2.2 : 0.44;
+        posRef.current.lerpVectors(from, to, eased);
+        const arcHeight = hop.isLongGlide ? 2.5 : 0.44;
         posRef.current.y = BOARD_TOP_Y + 0.008 + Math.sin(t * Math.PI) * arcHeight;
         group.position.copy(posRef.current);
-        movingTokenPosRef.current = posRef.current.clone();
+        if (!movingTokenPosRef.current) {
+          movingTokenPosRef.current = posRef.current.clone();
+        } else {
+          movingTokenPosRef.current.copy(posRef.current);
+        }
 
         if (t >= 1) {
           hop.stepIndex += 1;
@@ -309,17 +331,20 @@ function SingleToken({
           if (hop.stepIndex >= hop.waypoints.length - 1) {
             hop.completed = true;
             movingTokenPosRef.current = null;
+            if (hop.isLongGlide) {
+              soundEngine.playSfx('pawn_hop', { stepIndex: 0 });
+            }
             if (hop.moveId) {
               onMoveComplete(hop.moveId);
             }
-          } else if (!hop.directJump) {
+          } else if (!hop.isLongGlide) {
             soundEngine.playSfx('pawn_hop', { stepIndex: hop.stepIndex });
           }
         }
       } else {
-        const target = new THREE.Vector3(...targetPosition);
+        scratchTargetRef.current.set(targetPosition[0], targetPosition[1], targetPosition[2]);
         const alpha = 1 - Math.exp(-dt * 10);
-        posRef.current.lerp(target, alpha);
+        posRef.current.lerp(scratchTargetRef.current, alpha);
         group.position.copy(posRef.current);
       }
     }
@@ -392,7 +417,7 @@ function SingleToken({
       ))}
     </group>
   );
-}
+});
 
 interface PlayerTokens3DProps {
   players: PlayerRecord[];
@@ -403,7 +428,7 @@ interface PlayerTokens3DProps {
   onMoveComplete: (moveId: string) => void;
 }
 
-export function PlayerTokens3D({
+export const PlayerTokens3D = memo(function PlayerTokens3D({
   players,
   currentTurnPlayerId,
   moveTrace,
@@ -488,4 +513,4 @@ export function PlayerTokens3D({
       ))}
     </group>
   );
-}
+});

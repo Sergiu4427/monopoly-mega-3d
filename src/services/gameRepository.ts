@@ -41,6 +41,23 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEMO_CHANNEL_NAME = 'mm3d_v1_demo_sync';
 const DEMO_NAMES = ['Andrei', 'Ioana', 'Vlad', 'Elena', 'Mihai', 'Sofia'];
 
+let serverClockOffsetMs = 0;
+
+export function syncServerClock(serverIso: string | null | undefined): void {
+  if (!serverIso) return;
+  const serverMs = new Date(serverIso).getTime();
+  if (!Number.isFinite(serverMs)) return;
+  const diff = serverMs - Date.now();
+  // Only adopt realistic network/device clock offsets (< 24h)
+  if (Math.abs(diff) < 86_400_000) {
+    serverClockOffsetMs = diff;
+  }
+}
+
+export function getServerNowMs(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
 interface DemoDatabase {
   games: GameRecord[];
   players: PlayerRecord[];
@@ -1261,9 +1278,16 @@ export async function startLiveAuction(
 ): Promise<RoomSnapshot | null> {
   const snapshot = await getRoomSnapshot(gameId);
   if (!snapshot) return null;
-  const endsAt = new Date(Date.now() + 10_000).toISOString();
-  const nowIso = new Date().toISOString();
+  if (snapshot.activeAuction?.status === 'active') return snapshot;
+
+  const localNowMs = getServerNowMs();
+  let endsAt = new Date(localNowMs + 10_000).toISOString();
+  const nowIso = new Date(localNowMs).toISOString();
   const space = PROPERTY_BY_KEY.get(propertyKey);
+  const savedSpeedAction =
+    snapshot.game.dice_state.pending_speed_die_action ??
+    snapshot.game.dice_state.pendingFollowUp ??
+    null;
 
   if (getBackendMode() === 'supabase' && supabase) {
     const { data: auctionData, error } = await supabase
@@ -1282,12 +1306,25 @@ export async function startLiveAuction(
     if (error || !auctionData) throw new Error(error?.message ?? 'Eroare la pornirea licitației.');
 
     const auction = auctionData as AuctionRecord;
+    syncServerClock(auction.created_at);
+    const serverCreatedMs = new Date(auction.created_at).getTime();
+    if (Number.isFinite(serverCreatedMs) && Math.abs(serverCreatedMs - localNowMs) > 400) {
+      endsAt = new Date(serverCreatedMs + 10_000).toISOString();
+      await supabase
+        .from('mm3d_auctions')
+        .update({ ends_at: endsAt })
+        .eq('id', auction.id)
+        .eq('status', 'active');
+    }
+
     await supabase
       .from('mm3d_games')
       .update({
         turn_phase: 'action_required',
         dice_state: {
           ...snapshot.game.dice_state,
+          pendingFollowUp: savedSpeedAction,
+          pending_speed_die_action: savedSpeedAction,
           pendingAction: { type: 'auction_active', auctionId: auction.id, propertyKey },
           auctionMeta: { auctionId: auction.id, extendedByPlayerIds: [] },
         },
@@ -1322,6 +1359,8 @@ export async function startLiveAuction(
     game.turn_phase = 'action_required';
     game.dice_state = {
       ...game.dice_state,
+      pendingFollowUp: savedSpeedAction,
+      pending_speed_die_action: savedSpeedAction,
       pendingAction: { type: 'auction_active', auctionId: auction.id, propertyKey },
       auctionMeta: { auctionId: auction.id, extendedByPlayerIds: [] },
     };
@@ -1351,18 +1390,18 @@ export async function placeLiveBid(
   if (auction.passed_player_ids.includes(playerId)) {
     throw new Error('Te-ai retras deja din această licitație.');
   }
-  if (amount <= auction.current_bid) {
+  if (!Number.isFinite(amount) || amount <= auction.current_bid) {
     throw new Error(`Oferta trebuie să fie mai mare de ${formatMoney(auction.current_bid)}.`);
   }
   if (bidder.balance < amount) {
     throw new Error('Sold insuficient! Folosește „Fă rost de bani”.');
   }
 
-  const endsAt = new Date(Date.now() + 10_000).toISOString();
+  const endsAt = new Date(getServerNowMs() + 10_000).toISOString();
   if (getBackendMode() === 'supabase' && supabase) {
     await supabase
       .from('mm3d_auctions')
-      .update({ current_bid: amount, highest_bidder_player_id: playerId, ends_at: endsAt })
+      .update({ current_bid: Math.round(amount), highest_bidder_player_id: playerId, ends_at: endsAt })
       .eq('id', auctionId)
       .eq('status', 'active');
     return getRoomSnapshot(gameId);
@@ -1370,7 +1409,7 @@ export async function placeLiveBid(
   const db = readDemoDb();
   const row = db.auctions.find((a) => a.id === auctionId && a.status === 'active');
   if (row) {
-    row.current_bid = amount;
+    row.current_bid = Math.round(amount);
     row.highest_bidder_player_id = playerId;
     row.ends_at = endsAt;
   }
@@ -1407,7 +1446,7 @@ export async function passLiveAuction(
     remaining.length === 0 ||
     (remaining.length === 1 && remaining[0].id === auction.highest_bidder_player_id)
   ) {
-    return finalizeLiveAuction(gameId, auctionId);
+    return finalizeLiveAuction(gameId, auctionId, { forceEarly: true });
   }
   return getRoomSnapshot(gameId);
 }
@@ -1426,7 +1465,7 @@ export async function extendLiveAuction30s(
     throw new Error('Ai folosit deja prelungirea de +30s pentru această licitație.');
   }
 
-  const baseMs = Math.max(Date.now(), new Date(snapshot.activeAuction.ends_at).getTime());
+  const baseMs = Math.max(getServerNowMs(), new Date(snapshot.activeAuction.ends_at).getTime());
   const nextEndsAt = new Date(baseMs + 30_000).toISOString();
   const nextExtended = [...(meta?.auctionId === auctionId ? meta.extendedByPlayerIds : []), playerId];
 
@@ -1467,11 +1506,26 @@ export async function extendLiveAuction30s(
 export async function finalizeLiveAuction(
   gameId: string,
   auctionId: string,
+  options?: { forceEarly?: boolean },
 ): Promise<RoomSnapshot | null> {
-  const nowIso = new Date().toISOString();
+  const nowMs = getServerNowMs();
+  const nowIso = new Date(nowMs).toISOString();
   let completedAuction: AuctionRecord | null = null;
 
   if (getBackendMode() === 'supabase' && supabase) {
+    if (!options?.forceEarly) {
+      const { data: current } = await supabase
+        .from('mm3d_auctions')
+        .select('id, status, ends_at')
+        .eq('id', auctionId)
+        .maybeSingle();
+      if (!current || current.status !== 'active') return getRoomSnapshot(gameId);
+      const remaining = new Date(String(current.ends_at)).getTime() - nowMs;
+      if (remaining > 300) {
+        return getRoomSnapshot(gameId);
+      }
+    }
+
     const { data } = await supabase
       .from('mm3d_auctions')
       .update({ status: 'completed', completed_at: nowIso })
@@ -1485,6 +1539,9 @@ export async function finalizeLiveAuction(
     const db = readDemoDb();
     const row = db.auctions.find((a) => a.id === auctionId && a.status === 'active');
     if (!row) return getRoomSnapshot(gameId);
+    if (!options?.forceEarly && new Date(row.ends_at).getTime() - nowMs > 300) {
+      return getRoomSnapshot(gameId);
+    }
     row.status = 'completed';
     row.completed_at = nowIso;
     completedAuction = { ...row };
@@ -1495,11 +1552,19 @@ export async function finalizeLiveAuction(
   if (!snapshot || !completedAuction) return snapshot;
 
   const space = PROPERTY_BY_KEY.get(completedAuction.property_key);
+  const savedSpeedAction =
+    snapshot.game.dice_state.pending_speed_die_action ??
+    snapshot.game.dice_state.pendingFollowUp ??
+    null;
+
   const mutation: TurnMutationResult = {
     game: {
       ...snapshot.game,
       dice_state: {
         ...snapshot.game.dice_state,
+        pendingAction: null,
+        pendingFollowUp: savedSpeedAction,
+        pending_speed_die_action: savedSpeedAction,
         badges: snapshot.game.dice_state.badges ? [...snapshot.game.dice_state.badges] : [],
         auctionMeta: null,
       },
@@ -1569,7 +1634,7 @@ export async function finalizeLiveAuction(
     };
   }
 
-  return persistTurnMutation(gameId, continueAfterAction(mutation, nowIso));
+  return persistTurnMutation(gameId, continueAfterAction(mutation, nowIso, null));
 }
 
 export function subscribeToRoom(

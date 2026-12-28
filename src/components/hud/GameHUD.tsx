@@ -150,19 +150,19 @@ export function GameHUD({
         )}
       </div>
 
-      {/* Top-center mini dice summary & last event ticker */}
+      {/* Top-center mini dice summary & last event ticker positioned below top controls */}
       {(diceSummary || (game.last_event?.message && !activeDrawer)) && (
-        <div className="safe-top pointer-events-none fixed left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
+        <div className="safe-top-banner pointer-events-none fixed left-1/2 flex max-w-[min(360px,calc(100vw-20rem))] -translate-x-1/2 flex-col items-center gap-1">
           {diceSummary && !activeDrawer && (
             <div
               id="dice-result-banner"
-              className="hud-panel whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-extrabold text-studio-ink tabular-nums"
+              className="hud-panel max-w-full truncate whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-extrabold text-studio-ink tabular-nums"
             >
               {diceSummary}
             </div>
           )}
           {game.last_event?.message && !diceSummary && !activeDrawer && (
-            <div className="hud-panel hidden max-w-[300px] truncate rounded-full px-3 py-1 text-[10px] font-semibold text-studio-muted md:block">
+            <div className="hud-panel hidden max-w-full truncate rounded-full px-3 py-1 text-[10px] font-semibold text-studio-muted sm:block">
               {game.last_event.message}
             </div>
           )}
@@ -223,19 +223,21 @@ export function GameHUD({
             </button>
           )}
 
-          <button
-            type="button"
-            id="btn-open-qr"
-            onClick={() => {
-              soundEngine.playSfx('ui_tap');
-              onOpenQr();
-            }}
-            className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
-            title="Cod QR invitație"
-            aria-label="Cod QR invitație"
-          >
-            <QrCode className="h-3.5 w-3.5" />
-          </button>
+          {game.status === 'lobby' && (
+            <button
+              type="button"
+              id="btn-open-qr"
+              onClick={() => {
+                soundEngine.playSfx('ui_tap');
+                onOpenQr();
+              }}
+              className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
+              title="Cod QR invitație"
+              aria-label="Cod QR invitație"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           <button
             type="button"

@@ -16,6 +16,7 @@ import {
   applyStartUseBusTicket,
   applyTripleDestination,
   applyUseJailCard,
+  hasActiveAuctionLock,
   resolveCurrentSpace,
   rollMegaDice,
   startRollPhase,
@@ -37,6 +38,7 @@ import {
 } from './gameRepository';
 
 export async function performRollDice(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   const active = snapshot.players.find((p) => p.id === snapshot.game.current_turn_player_id);
   if (!active || snapshot.game.turn_phase !== 'awaiting_roll') return snapshot;
   const roll = rollMegaDice(active.in_jail);
@@ -44,6 +46,7 @@ export async function performRollDice(snapshot: RoomSnapshot): Promise<RoomSnaps
 }
 
 export async function performUtilityRentRoll(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   const roll = rollMegaDice(false);
   return persistTurnMutation(
     snapshot.game.id,
@@ -56,6 +59,7 @@ export async function completeRollAnimation(
   snapshot: RoomSnapshot,
   rollId: string,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   if (snapshot.game.turn_phase !== 'rolling' || snapshot.game.dice_state.rollId !== rollId) {
     return snapshot;
   }
@@ -66,6 +70,7 @@ export async function completeMoveAnimation(
   snapshot: RoomSnapshot,
   moveId: string,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   if (
     snapshot.game.turn_phase !== 'moving' ||
     snapshot.game.dice_state.moveTrace?.moveId !== moveId
@@ -76,6 +81,7 @@ export async function completeMoveAnimation(
 }
 
 export async function performCardAck(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyCardAck(snapshot), 'action_required');
 }
 
@@ -83,6 +89,7 @@ export async function performPayOrChance(
   snapshot: RoomSnapshot,
   choice: 'pay' | 'chance',
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(
     snapshot.game.id,
     applyPayOrChanceChoice(snapshot, choice),
@@ -94,6 +101,7 @@ export async function performBusTicketDrawnChoice(
   snapshot: RoomSnapshot,
   choice: 'use_now' | 'keep',
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(
     snapshot.game.id,
     applyBusTicketDrawnChoice(snapshot, choice),
@@ -104,12 +112,14 @@ export async function performBusTicketDrawnChoice(
 export async function performStartUseBusTicket(
   snapshot: RoomSnapshot,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyStartUseBusTicket(snapshot), 'awaiting_roll');
 }
 
 export async function performCancelBusDestination(
   snapshot: RoomSnapshot,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(
     snapshot.game.id,
     applyCancelBusDestination(snapshot),
@@ -121,6 +131,7 @@ export async function performBusDestination(
   snapshot: RoomSnapshot,
   targetSpaceIndex: number,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(
     snapshot.game.id,
     applyBusDestination(snapshot, targetSpaceIndex),
@@ -129,6 +140,7 @@ export async function performBusDestination(
 }
 
 export async function performBuyProperty(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyBuyProperty(snapshot), 'action_required');
 }
 
@@ -136,6 +148,7 @@ export async function performDeclineAndAuction(
   snapshot: RoomSnapshot,
   propertyKey: string,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return startLiveAuction(snapshot.game.id, propertyKey);
 }
 
@@ -143,10 +156,12 @@ export async function performChooseAuctionProperty(
   snapshot: RoomSnapshot,
   propertyKey: string,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return startLiveAuction(snapshot.game.id, propertyKey);
 }
 
 export async function performPayPending(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyPaymentAction(snapshot), 'action_required');
 }
 
@@ -154,6 +169,7 @@ export async function performBirthdayChoice(
   snapshot: RoomSnapshot,
   choice: 'cash' | 'bus_ticket',
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(
     snapshot.game.id,
     applyBirthdayChoice(snapshot, choice),
@@ -165,6 +181,7 @@ export async function performChooseTripleDestination(
   snapshot: RoomSnapshot,
   targetSpaceIndex: number,
 ): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(
     snapshot.game.id,
     applyTripleDestination(snapshot, targetSpaceIndex),
@@ -173,14 +190,17 @@ export async function performChooseTripleDestination(
 }
 
 export async function performJailPayFine(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyPayJailFine(snapshot), 'awaiting_roll');
 }
 
 export async function performJailUseCard(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyUseJailCard(snapshot), 'awaiting_roll');
 }
 
 export async function performEndTurn(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  if (hasActiveAuctionLock(snapshot)) return snapshot;
   return persistTurnMutation(snapshot.game.id, applyEndTurn(snapshot), 'awaiting_end_turn');
 }
 

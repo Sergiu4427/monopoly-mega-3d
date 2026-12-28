@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Environment, Lightformer } from '@react-three/drei';
 import * as THREE from 'three';
@@ -28,7 +28,7 @@ interface MonopolyScene3DProps {
   onMoveComplete: (moveId: string) => void;
 }
 
-export function MonopolyScene3D({
+export const MonopolyScene3D = memo(function MonopolyScene3D({
   gameStatus,
   players,
   properties,
@@ -46,6 +46,10 @@ export function MonopolyScene3D({
 }: MonopolyScene3DProps) {
   const movingTokenPosRef = useRef<THREE.Vector3 | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const isMobile = useMemo(
+    () => typeof window !== 'undefined' && window.innerWidth < 1024,
+    [],
+  );
   const activePlayer = players.find((p) => p.id === currentTurnPlayerId) ?? players[0] ?? null;
   const isFinished = gameStatus === 'finished';
   const isOverviewAction =
@@ -65,7 +69,7 @@ export function MonopolyScene3D({
       <div className="relative h-full w-full bg-[#E8DFCE]">
         <Canvas
           shadows
-          dpr={[1, 2]}
+          dpr={isMobile ? [1, 1.5] : [1, 2]}
           camera={{ position: [0, 17.8, 16.0], fov: 38, near: 0.2, far: 110 }}
           gl={{
             antialias: true,
@@ -94,7 +98,7 @@ export function MonopolyScene3D({
             intensity={1.38}
             color="#FFF4DF"
             castShadow
-            shadow-mapSize={[1024, 1024]}
+            shadow-mapSize={isMobile ? [512, 512] : [1024, 1024]}
             shadow-camera-left={-11.5}
             shadow-camera-right={11.5}
             shadow-camera-top={11.5}
@@ -134,9 +138,12 @@ export function MonopolyScene3D({
           </Environment>
 
           <Board3D
+            players={players}
+            properties={properties}
             selectedSpaceIndex={selectedSpaceIndex}
             selectableSpaces={selectableSpaces}
             highlightTone={highlightTone}
+            maxAnisotropy={isMobile ? 2 : 4}
             onSelectSpace={onSelectSpace}
           />
           <Buildings3D
@@ -171,4 +178,4 @@ export function MonopolyScene3D({
       </div>
     </SceneErrorBoundary>
   );
-}
+});

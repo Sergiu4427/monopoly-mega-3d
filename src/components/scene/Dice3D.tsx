@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { DiceState, SpeedDieFace } from '../../types/game';
@@ -166,7 +166,7 @@ interface SingleDieProps {
   progressRef: React.MutableRefObject<number>;
 }
 
-function SingleDieMesh({
+const SingleDieMesh = memo(function SingleDieMesh({
   textures,
   targetEuler,
   restPos,
@@ -232,7 +232,7 @@ function SingleDieMesh({
       <boxGeometry args={[DIE_SIZE, DIE_SIZE, DIE_SIZE]} />
     </mesh>
   );
-}
+});
 
 interface Dice3DProps {
   diceState: DiceState;
@@ -240,7 +240,11 @@ interface Dice3DProps {
   onRollComplete: (rollId: string) => void;
 }
 
-export function Dice3D({ diceState, isRollingPhase, onRollComplete }: Dice3DProps) {
+export const Dice3D = memo(function Dice3D({
+  diceState,
+  isRollingPhase,
+  onRollComplete,
+}: Dice3DProps) {
   const stdTextures = useMemo(
     () => [3, 4, 1, 6, 2, 5].map((v) => createStandardFaceTexture(v)),
     [],
@@ -337,4 +341,4 @@ export function Dice3D({ diceState, isRollingPhase, onRollComplete }: Dice3DProp
       )}
     </group>
   );
-}
+});

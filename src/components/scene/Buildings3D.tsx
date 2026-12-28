@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { PROPERTY_BY_KEY, SPACE_BY_INDEX } from '../../data/megaRomaniaBoard';
+import { getGroupOwnership } from '../../engine/megaRules';
 import type { FloatingBadge, PlayerRecord, PropertyStateRecord } from '../../types/game';
 import { BOARD_TOP_Y, getSpaceTransform } from './boardLayout';
 
@@ -42,7 +43,6 @@ interface SharedBuildingAssets {
   particleGeo: THREE.OctahedronGeometry;
   particleGoldMat: THREE.MeshBasicMaterial;
   particleGreenMat: THREE.MeshBasicMaterial;
-  mortgagePlaneMat: THREE.MeshBasicMaterial;
 }
 
 function createSharedAssets(): SharedBuildingAssets {
@@ -76,7 +76,6 @@ function createSharedAssets(): SharedBuildingAssets {
     particleGeo: new THREE.OctahedronGeometry(0.048, 0),
     particleGoldMat: new THREE.MeshBasicMaterial({ color: '#F59E0B', transparent: true, opacity: 0.9, depthWrite: false }),
     particleGreenMat: new THREE.MeshBasicMaterial({ color: '#1D5B3A', transparent: true, opacity: 0.9, depthWrite: false }),
-    mortgagePlaneMat: new THREE.MeshBasicMaterial({ color: '#1E293B', transparent: true, opacity: 0.22, depthWrite: false }),
   };
 }
 
@@ -312,14 +311,16 @@ function DepotMesh({ assets }: { assets: SharedBuildingAssets }) {
 interface PropertyPlotProps {
   propState: PropertyStateRecord;
   ownerColor: string;
+  hasGroupMonopoly: boolean;
   assets: SharedBuildingAssets;
   buildPopAt: number | null;
   ownerPulseAt: number | null;
 }
 
-function PropertyPlot({
+const PropertyPlot = memo(function PropertyPlot({
   propState,
   ownerColor,
+  hasGroupMonopoly,
   assets,
   buildPopAt,
   ownerPulseAt,
@@ -349,9 +350,9 @@ function PropertyPlot({
       position={[transform.x, BOARD_TOP_Y + 0.008, transform.z]}
       rotation={[0, transform.rotY, 0]}
     >
-      {/* Owner colored strip along outer edge */}
-      <mesh position={[0, 0.012, 0.905]} castShadow receiveShadow>
-        <boxGeometry args={[transform.width - 0.08, 0.024, 0.075]} />
+      {/* Owner colored strip along outer edge (no castShadow; slimmer on full monopoly) */}
+      <mesh position={[0, 0.012, hasGroupMonopoly ? 0.916 : 0.905]} receiveShadow>
+        <boxGeometry args={[transform.width - 0.08, 0.024, hasGroupMonopoly ? 0.052 : 0.075]} />
         <meshStandardMaterial
           color={propState.is_mortgaged ? '#94A3B8' : ownerColor}
           roughness={propState.is_mortgaged ? 0.85 : 0.42}
@@ -366,18 +367,6 @@ function PropertyPlot({
           color={ownerColor}
           startedAt={ownerPulseAt}
         />
-      )}
-
-      {/* Mortgage marker strip */}
-      {propState.is_mortgaged && (
-        <mesh
-          position={[0, 0.014, 0.0]}
-          rotation={[-Math.PI / 2, 0, 0]}
-          material={assets.mortgagePlaneMat}
-          dispose={null}
-        >
-          <planeGeometry args={[transform.width - 0.14, transform.depth - 0.52]} />
-        </mesh>
       )}
 
       <group ref={popGroupRef}>
@@ -404,9 +393,13 @@ function PropertyPlot({
       {buildPopAt && <BuildBurstParticles assets={assets} startedAt={buildPopAt} />}
     </group>
   );
-}
+});
 
-export function Buildings3D({ properties, players, badges = [] }: Buildings3DProps) {
+export const Buildings3D = memo(function Buildings3D({
+  properties,
+  players,
+  badges = [],
+}: Buildings3DProps) {
   const assets = useMemo(() => createSharedAssets(), []);
   useEffect(() => () => disposeSharedAssets(assets), [assets]);
 
@@ -523,6 +516,26 @@ export function Buildings3D({ properties, players, badges = [] }: Buildings3DPro
     [properties],
   );
 
+  const monopolyKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const checked = new Set<string>();
+    for (const p of owned) {
+      const space = PROPERTY_BY_KEY.get(p.property_key);
+      if (!space?.colorGroup || !p.owner_player_id) continue;
+      const cacheKey = `${space.colorGroup}:${p.owner_player_id}`;
+      if (checked.has(cacheKey)) {
+        if (keys.has(cacheKey)) keys.add(p.property_key);
+        continue;
+      }
+      checked.add(cacheKey);
+      if (getGroupOwnership(space.colorGroup, p.owner_player_id, properties).hasFullMonopoly) {
+        keys.add(cacheKey);
+        keys.add(p.property_key);
+      }
+    }
+    return keys;
+  }, [owned, properties]);
+
   return (
     <group>
       {owned.map((propState) => (
@@ -530,6 +543,7 @@ export function Buildings3D({ properties, players, badges = [] }: Buildings3DPro
           key={propState.property_key}
           propState={propState}
           ownerColor={playerColorById.get(propState.owner_player_id!) ?? '#64748B'}
+          hasGroupMonopoly={monopolyKeys.has(propState.property_key)}
           assets={assets}
           buildPopAt={buildPopMap[propState.property_key] ?? null}
           ownerPulseAt={ownerPulseMap[propState.property_key] ?? null}
@@ -567,4 +581,4 @@ export function Buildings3D({ properties, players, badges = [] }: Buildings3DPro
       })}
     </group>
   );
-}
+});

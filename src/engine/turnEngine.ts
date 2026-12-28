@@ -14,6 +14,7 @@ import {
   isOwnableSpace,
 } from '../data/megaRomaniaBoard';
 import type {
+  AuctionRecord,
   CardRevealPayload,
   DiceState,
   FloatingBadge,
@@ -100,6 +101,15 @@ function getActivePlayer(result: TurnMutationResult): PlayerRecord {
   const player = result.players.find((p) => p.id === result.game.current_turn_player_id);
   if (!player) throw new Error('Nu există jucător activ pentru această tură.');
   return player;
+}
+
+export function hasActiveAuctionLock(
+  snapshot: Pick<RoomSnapshot, 'game'> & { activeAuction?: AuctionRecord | null },
+): boolean {
+  return (
+    snapshot.activeAuction?.status === 'active' ||
+    snapshot.game.dice_state.pendingAction?.type === 'auction_active'
+  );
 }
 
 function pushBadge(
@@ -500,6 +510,7 @@ function checkWinnerState(result: TurnMutationResult, nowIso: string): boolean {
     result.game.finished_at = nowIso;
     result.game.dice_state.pendingAction = null;
     result.game.dice_state.pendingFollowUp = null;
+    result.game.dice_state.pending_speed_die_action = null;
     result.game.dice_state.extraRollGranted = false;
     result.game.turn_phase = 'awaiting_end_turn';
     setLastEvent(
@@ -516,11 +527,16 @@ function checkWinnerState(result: TurnMutationResult, nowIso: string): boolean {
 }
 
 export function startRollPhase(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   roll: MegaRollResult,
   rollId: string = makeEventId('roll'),
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă. Finalizează licitația înainte de a arunca zarurile.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   if (result.game.turn_phase !== 'awaiting_roll') {
@@ -539,6 +555,7 @@ export function startRollPhase(
     numericSum: roll.numericSum,
     extraRollGranted: false,
     pendingFollowUp: null,
+    pending_speed_die_action: null,
     pendingAction: null,
     moveTrace: null,
     moveSource: 'dice',
@@ -558,11 +575,16 @@ export function startRollPhase(
 }
 
 export function startUtilityRentRoll(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   roll: MegaRollResult,
   rollId: string = makeEventId('roll_util'),
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   const pending = result.game.dice_state.pendingAction;
@@ -598,11 +620,13 @@ export function startUtilityRentRoll(
 }
 
 export function applyPostRollMovement(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
   const result = cloneSnapshot(snapshot);
-  if (result.game.turn_phase !== 'rolling') {
+  if (hasActiveAuctionLock(snapshot) || result.game.turn_phase !== 'rolling') {
     return result;
   }
 
@@ -746,6 +770,7 @@ export function applyPostRollMovement(
     player.doubles_streak += 1;
     d.extraRollGranted = true;
     d.pendingFollowUp = null;
+    d.pending_speed_die_action = null;
     d.moveTrace = null;
     d.pendingAction = { type: 'choose_triple_destination' };
     result.game.turn_phase = 'action_required';
@@ -769,8 +794,9 @@ export function applyPostRollMovement(
     d.extraRollGranted = false;
   }
 
-  d.pendingFollowUp =
-    speedDie === 'mr_monopoly' ? 'mr_monopoly' : speedDie === 'bus' ? 'bus' : null;
+  const followUp = speedDie === 'mr_monopoly' ? 'mr_monopoly' : speedDie === 'bus' ? 'bus' : null;
+  d.pendingFollowUp = followUp;
+  d.pending_speed_die_action = followUp;
 
   const steps = die1 + die2 + (typeof speedDie === 'number' ? speedDie : 0);
   const pathInfo = buildClockwisePath(player.position, steps);
@@ -789,16 +815,28 @@ export function applyPostRollMovement(
 export function continueAfterAction(
   result: TurnMutationResult,
   nowIso: string = new Date().toISOString(),
+  activeAuction?: AuctionRecord | null,
 ): TurnMutationResult {
+  // GUARD STRICT: cât timp există o licitație activă, niciun pas automat (Mr. Monopoly, Autobuz, extra roll, end_turn) nu rulează!
+  if (
+    activeAuction?.status === 'active' ||
+    result.game.dice_state.pendingAction?.type === 'auction_active'
+  ) {
+    return result;
+  }
+
   if (checkWinnerState(result, nowIso)) return result;
 
   const player = getActivePlayer(result);
   const d = result.game.dice_state;
   d.pendingAction = null;
 
+  const speedAction = d.pending_speed_die_action ?? d.pendingFollowUp ?? null;
+
   if (!player.in_jail && !player.is_bankrupt) {
-    if (d.pendingFollowUp === 'mr_monopoly') {
+    if (speedAction === 'mr_monopoly') {
       d.pendingFollowUp = null;
+      d.pending_speed_die_action = null;
       const unownedIdx = findNextUnownedProperty(player.position, result.properties);
       const targetIdx =
         unownedIdx ?? findNextOpponentRentProperty(player.position, player.id, result.properties);
@@ -820,8 +858,9 @@ export function continueAfterAction(
       }
     }
 
-    if (d.pendingFollowUp === 'bus') {
+    if (speedAction === 'bus') {
       d.pendingFollowUp = null;
+      d.pending_speed_die_action = null;
       const { reveal, expiredOthers } = drawAndGrantBusTicket(result, player, nowIso);
       const targetIdx = findNextChanceOrCommunity(player.position);
       const pathInfo = buildClockwisePathToTarget(player.position, targetIdx);
@@ -864,11 +903,13 @@ export function continueAfterAction(
 }
 
 export function resolveCurrentSpace(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
   const result = cloneSnapshot(snapshot);
-  if (result.game.turn_phase !== 'moving') {
+  if (hasActiveAuctionLock(snapshot) || result.game.turn_phase !== 'moving') {
     return result;
   }
 
@@ -881,6 +922,7 @@ export function resolveCurrentSpace(
   if (player.in_jail && player.position === JAIL_SPACE_INDEX && trace?.directJump) {
     d.extraRollGranted = false;
     d.pendingFollowUp = null;
+    d.pending_speed_die_action = null;
     d.pendingAction = null;
     result.game.turn_phase = 'awaiting_end_turn';
     return result;
@@ -1141,9 +1183,14 @@ export function resolveCurrentSpace(
 }
 
 export function applyCardAck(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   const action = result.game.dice_state.pendingAction;
@@ -1311,10 +1358,15 @@ export function applyCardAck(
 }
 
 export function applyPayOrChanceChoice(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   choice: 'pay' | 'chance',
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   const action = result.game.dice_state.pendingAction;
@@ -1352,10 +1404,15 @@ export function applyPayOrChanceChoice(
 }
 
 export function applyBusTicketDrawnChoice(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   choice: 'use_now' | 'keep',
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   if (result.game.dice_state.pendingAction?.type !== 'bus_ticket_drawn_choice') {
@@ -1383,9 +1440,14 @@ export function applyBusTicketDrawnChoice(
 }
 
 export function applyStartUseBusTicket(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   if (result.game.turn_phase !== 'awaiting_roll') {
@@ -1428,10 +1490,15 @@ export function applyCancelBusDestination(
 }
 
 export function applyBusDestination(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   targetSpaceIndex: number,
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   const action = result.game.dice_state.pendingAction;
@@ -1451,6 +1518,7 @@ export function applyBusDestination(
   player.doubles_streak = 0;
   result.game.dice_state.extraRollGranted = false;
   result.game.dice_state.pendingFollowUp = null;
+  result.game.dice_state.pending_speed_die_action = null;
 
   const pathInfo = buildClockwisePathToTarget(player.position, targetSpaceIndex);
   applyMoveTrace(result, player, player.position, pathInfo, true, 'bus_ticket', nowIso);
@@ -1467,10 +1535,15 @@ export function applyBusDestination(
 }
 
 export function applyTripleDestination(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   targetSpaceIndex: number,
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   if (result.game.dice_state.pendingAction?.type !== 'choose_triple_destination') {
@@ -1495,9 +1568,14 @@ export function applyTripleDestination(
 }
 
 export function applyBuyProperty(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   const action = result.game.dice_state.pendingAction;
@@ -1547,9 +1625,14 @@ export function applyBuyProperty(
 }
 
 export function applyPaymentAction(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   const action = result.game.dice_state.pendingAction;
@@ -1650,10 +1733,15 @@ export function applyPaymentAction(
 }
 
 export function applyBirthdayChoice(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   choice: 'cash' | 'bus_ticket',
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   const player = getActivePlayer(result);
   if (result.game.dice_state.pendingAction?.type !== 'birthday_choice') {
@@ -1769,9 +1857,14 @@ export function applyUseJailCard(
 }
 
 export function applyEndTurn(
-  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'> & {
+    activeAuction?: AuctionRecord | null;
+  },
   nowIso: string = new Date().toISOString(),
 ): TurnMutationResult {
+  if (hasActiveAuctionLock(snapshot)) {
+    throw new Error('Nu poți încheia tura cât timp există o licitație activă.');
+  }
   const result = cloneSnapshot(snapshot);
   if (checkWinnerState(result, nowIso)) return result;
 

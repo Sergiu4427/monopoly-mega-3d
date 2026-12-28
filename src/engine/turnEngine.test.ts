@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { OWNABLE_PROPERTIES } from '../data/megaRomaniaBoard';
-import type { GameRecord, PlayerRecord, PropertyStateRecord, RoomSnapshot } from '../types/game';
+import type {
+  AuctionRecord,
+  GameRecord,
+  PlayerRecord,
+  PropertyStateRecord,
+  RoomSnapshot,
+} from '../types/game';
 import { calculateRent, checkSolvency, getLiquidationOptions } from './megaRules';
 import {
   JAIL_SPACE_INDEX,
@@ -8,12 +14,14 @@ import {
   applyBankruptcy,
   applyBuyProperty,
   applyCardAck,
+  applyEndTurn,
   applyPaymentAction,
   applyPostRollMovement,
   applyPropertyAction,
   applyTripleDestination,
   continueAfterAction,
   formatDiceSummary,
+  hasActiveAuctionLock,
   resolveCurrentSpace,
   rollMegaDice,
   startRollPhase,
@@ -387,5 +395,142 @@ describe('turnEngine — Solvency Guard, sortare crescătoare, faliment & victor
         (b) => b.text === 'ZGÂRIE-NORI!' && b.tone === 'gold' && b.spaceIndex === 1,
       ),
     ).toBe(true);
+  });
+});
+
+describe('turnEngine — blocare strictă tranziții în timpul licitației active (v1.1.0)', () => {
+  const activeAuction: AuctionRecord = {
+    id: 'auc_1',
+    game_id: 'g1',
+    property_key: 'prop_15_piata_mica',
+    status: 'active',
+    current_bid: 50,
+    highest_bidder_player_id: 'p1',
+    passed_player_ids: [],
+    ends_at: '2026-12-28T00:00:10.000Z',
+    created_at: '2026-12-28T00:00:00.000Z',
+    completed_at: null,
+  };
+
+  it('blochează pasul 2 de la Mr. Monopoly (aterizare pe Licitație index 14) până la finalizarea licitației', () => {
+    const snap = makeSnapshot({
+      players: [{ id: 'p1', position: 6 }, { id: 'p2' }],
+    });
+    const rolled = startRollPhase(snap, {
+      die1: 4,
+      die2: 4,
+      speedDie: 'mr_monopoly',
+      inJailRoll: false,
+      isDouble: true,
+      isTriple: false,
+      numericSum: 8,
+    });
+    const moved = applyPostRollMovement(rolled);
+    expect(moved.players[0].position).toBe(14); // Licitație
+    expect(moved.game.dice_state.pending_speed_die_action).toBe('mr_monopoly');
+
+    const landed = resolveCurrentSpace(moved);
+    expect(landed.game.dice_state.pendingAction?.type).toBe('choose_auction_property');
+
+    // Simulează pornirea licitației active
+    const duringAuctionSnap: RoomSnapshot = {
+      ...snap,
+      game: {
+        ...landed.game,
+        dice_state: {
+          ...landed.game.dice_state,
+          pendingAction: { type: 'auction_active', auctionId: 'auc_1', propertyKey: 'prop_15_piata_mica' },
+        },
+      },
+      players: landed.players,
+      properties: landed.properties,
+      activeAuction,
+    };
+    expect(hasActiveAuctionLock(duringAuctionSnap)).toBe(true);
+
+    // Nici continueAfterAction, nici applyEndTurn nu au voie să ruleze cât timp licitația e activă
+    const blockedContinue = continueAfterAction(
+      {
+        game: duringAuctionSnap.game,
+        players: duringAuctionSnap.players,
+        properties: duringAuctionSnap.properties,
+        newTransactions: [],
+      },
+      '2026-12-28T00:00:05.000Z',
+      activeAuction,
+    );
+    expect(blockedContinue.players[0].position).toBe(14);
+    expect(blockedContinue.game.dice_state.pending_speed_die_action).toBe('mr_monopoly');
+    expect(() => applyEndTurn(duringAuctionSnap)).toThrow();
+
+    // După ce licitația se finalizează (activeAuction = null, pendingAction = null), pasul 2 rulează
+    const afterAuction = continueAfterAction(
+      {
+        game: {
+          ...duringAuctionSnap.game,
+          dice_state: {
+            ...duringAuctionSnap.game.dice_state,
+            pendingAction: null,
+          },
+        },
+        players: duringAuctionSnap.players,
+        properties: duringAuctionSnap.properties.map((p) =>
+          p.property_key === 'prop_15_piata_mica' ? { ...p, owner_player_id: 'p1' } : p,
+        ),
+        newTransactions: [],
+      },
+      '2026-12-28T00:00:11.000Z',
+      null,
+    );
+    expect(afterAuction.game.dice_state.pending_speed_die_action).toBeNull();
+    expect(afterAuction.game.turn_phase).toBe('moving');
+    expect(afterAuction.players[0].position).toBe(16); // Strada Cetății (următoarea proprietate liberă)
+  });
+
+  it('blochează pasul 2 de la Autobuz cât timp licitația este activă și îl execută strict după', () => {
+    const snap = makeSnapshot({
+      players: [{ id: 'p1', position: 15, bus_tickets: 0 }],
+      gameOverrides: {
+        turn_phase: 'action_required',
+        dice_state: {
+          pendingFollowUp: 'bus',
+          pending_speed_die_action: 'bus',
+          pendingAction: { type: 'auction_active', auctionId: 'auc_1', propertyKey: 'prop_15_piata_mica' },
+        },
+      },
+    });
+    const blocked = continueAfterAction(
+      {
+        game: snap.game,
+        players: snap.players,
+        properties: snap.properties,
+        newTransactions: [],
+      },
+      '2026-12-28T00:00:05.000Z',
+      activeAuction,
+    );
+    expect(blocked.players[0].position).toBe(15);
+    expect(blocked.players[0].bus_tickets).toBe(0);
+    expect(blocked.game.dice_state.pending_speed_die_action).toBe('bus');
+
+    const released = continueAfterAction(
+      {
+        game: {
+          ...snap.game,
+          dice_state: {
+            ...snap.game.dice_state,
+            pendingAction: null,
+          },
+        },
+        players: snap.players,
+        properties: snap.properties,
+        newTransactions: [],
+      },
+      '2026-12-28T00:00:11.000Z',
+      null,
+    );
+    expect(released.players[0].bus_tickets).toBe(1);
+    expect(released.players[0].position).toBe(22); // următorul Șansă/Cufărul Comunității
+    expect(released.game.dice_state.pending_speed_die_action).toBeNull();
   });
 });

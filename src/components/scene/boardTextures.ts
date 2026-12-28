@@ -1,13 +1,30 @@
 import * as THREE from 'three';
 import { COLOR_GROUP_META } from '../../data/megaRomaniaBoard';
+import type { CityBannerDisplay } from '../../engine/boardDisplay';
 import type { BoardSpace } from '../../types/game';
 
 const CREAM = '#F6F5F0';
+const MORTGAGED_BG = '#EFECE4';
 const SAGE = '#DCEAD9';
 const EMERALD = '#1D5B3A';
+const TERRACOTTA = '#B91C1C';
 const INK = '#1E2A22';
 const MUTED = '#4C5B51';
 const FONT_FAMILY = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+
+export interface TileVisualState {
+  ownerLabel: string | null;
+  ownerColor: string | null;
+  isMortgaged: boolean;
+  hasGroupMonopoly: boolean;
+}
+
+const DEFAULT_TILE_VISUAL: TileVisualState = {
+  ownerLabel: null,
+  ownerColor: null,
+  isMortgaged: false,
+  hasGroupMonopoly: false,
+};
 
 function configureTexture(canvas: HTMLCanvasElement, maxAnisotropy = 4): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
@@ -15,6 +32,25 @@ function configureTexture(canvas: HTMLCanvasElement, maxAnisotropy = 4): THREE.C
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
+}
+
+function drawFittedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  maxWidth: number,
+  startPx: number,
+  minPx: number,
+  weight = 800,
+): void {
+  let size = startPx;
+  ctx.font = `${weight} ${size}px ${FONT_FAMILY}`;
+  while (size > minPx && ctx.measureText(text).width > maxWidth) {
+    size -= 1;
+    ctx.font = `${weight} ${size}px ${FONT_FAMILY}`;
+  }
+  ctx.fillText(text, cx, cy);
 }
 
 function drawWrappedText(
@@ -49,6 +85,82 @@ function drawWrappedText(
     ctx.fillText(line, cx, startY + idx * lineHeight);
   });
   return startY + finalLines.length * lineHeight;
+}
+
+function drawMortgageOverlay(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  // Subtle diagonal hatch on body area only (keeps street name & color band 100% legible)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(185, 28, 28, 0.065)';
+  ctx.lineWidth = 4;
+  for (let offset = -h; offset < w + h; offset += 24) {
+    ctx.beginPath();
+    ctx.moveTo(x + offset, y);
+    ctx.lineTo(x + offset - h * 0.65, y + h);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Clean dashed terracotta inner border
+  ctx.save();
+  ctx.strokeStyle = TERRACOTTA;
+  ctx.lineWidth = 5;
+  ctx.setLineDash([12, 9]);
+  ctx.strokeRect(x + 8, y + 8, w - 16, h - 16);
+  ctx.restore();
+}
+
+function drawMortgageStamp(ctx: CanvasRenderingContext2D, w: number, cy: number): void {
+  const stampW = w - 42;
+  const stampH = 42;
+  ctx.save();
+  ctx.fillStyle = '#FDF2F2';
+  ctx.strokeStyle = TERRACOTTA;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.roundRect((w - stampW) / 2, cy - stampH / 2, stampW, stampH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = TERRACOTTA;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  drawFittedText(ctx, 'IPOTECAT', w / 2, cy + 1, stampW - 14, 23, 14, 800);
+  ctx.restore();
+}
+
+function drawOwnerPill(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  ownerLabel: string,
+  ownerColor: string,
+): void {
+  const pillW = w - 28;
+  const pillH = 42;
+  const py = h - pillH - 18;
+  ctx.save();
+  ctx.fillStyle = ownerColor;
+  ctx.beginPath();
+  ctx.roundRect((w - pillW) / 2, py, pillW, pillH, 11);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  drawFittedText(ctx, ownerLabel.toUpperCase(), w / 2, py + pillH / 2 + 1, pillW - 16, 22, 11, 800);
+  ctx.restore();
 }
 
 function drawAirplane(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number): void {
@@ -88,7 +200,6 @@ function drawUtilityIcon(
   ctx.save();
   ctx.translate(cx, cy);
   if (kind === 'gas') {
-    // Stylized flame
     ctx.fillStyle = '#D95B26';
     ctx.beginPath();
     ctx.moveTo(0, -size * 0.5);
@@ -102,7 +213,6 @@ function drawUtilityIcon(
     ctx.bezierCurveTo(-size * 0.16, size * 0.36, -size * 0.18, size * 0.1, 0, -size * 0.12);
     ctx.fill();
   } else if (kind === 'electric') {
-    // Stylized lightning bolt
     ctx.fillStyle = '#D49A12';
     ctx.beginPath();
     ctx.moveTo(size * 0.12, -size * 0.5);
@@ -114,7 +224,6 @@ function drawUtilityIcon(
     ctx.closePath();
     ctx.fill();
   } else {
-    // Stylized water droplet
     ctx.fillStyle = '#1E78B4';
     ctx.beginPath();
     ctx.moveTo(0, -size * 0.48);
@@ -172,11 +281,11 @@ function drawGavelIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, si
 function drawBusIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number): void {
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.fillStyle = '#1D5B3A';
+  ctx.fillStyle = EMERALD;
   ctx.beginPath();
   ctx.roundRect(-size * 0.46, -size * 0.26, size * 0.92, size * 0.48, 12);
   ctx.fill();
-  ctx.fillStyle = '#DCEAD9';
+  ctx.fillStyle = SAGE;
   for (let i = 0; i < 3; i++) {
     ctx.fillRect(-size * 0.36 + i * size * 0.25, -size * 0.16, size * 0.18, size * 0.18);
   }
@@ -215,7 +324,7 @@ function drawCornerTexture(ctx: CanvasRenderingContext2D, space: BoardSpace, siz
   ctx.strokeRect(5, 5, size - 10, size - 10);
 
   if (space.kind === 'start') {
-    ctx.fillStyle = '#DCEAD9';
+    ctx.fillStyle = SAGE;
     ctx.fillRect(18, 18, size - 36, size - 36);
 
     ctx.fillStyle = '#D02E2A';
@@ -228,7 +337,6 @@ function drawCornerTexture(ctx: CanvasRenderingContext2D, space: BoardSpace, siz
     ctx.font = `700 34px ${FONT_FAMILY}`;
     ctx.fillText('PRIMEȘTI M200', size / 2, size * 0.54);
 
-    // Classic red arrow pointing left (toward tile 1)
     ctx.fillStyle = '#D02E2A';
     ctx.beginPath();
     ctx.moveTo(size * 0.18, size * 0.75);
@@ -244,49 +352,48 @@ function drawCornerTexture(ctx: CanvasRenderingContext2D, space: BoardSpace, siz
   }
 
   if (space.kind === 'jail') {
-    // Orange cell positioned at top-right (inward edge)
-    const cellX = size * 0.3;
+    // Orange jail cell at top-right (inward edge) with clean centered ÎNCHISOARE label
+    const cellX = size * 0.28;
     const cellY = 18;
-    const cellS = size * 0.66;
+    const cellS = size * 0.68;
     ctx.fillStyle = '#E67A2E';
     ctx.fillRect(cellX, cellY, cellS, cellS);
     ctx.strokeStyle = INK;
     ctx.lineWidth = 8;
     ctx.strokeRect(cellX, cellY, cellS, cellS);
 
-    // White inner box + jail bars
+    const barsTop = cellY + 28;
+    const barsHeight = cellS - 114;
     ctx.fillStyle = CREAM;
-    ctx.fillRect(cellX + 36, cellY + 36, cellS - 72, cellS - 72);
+    ctx.fillRect(cellX + 34, barsTop, cellS - 68, barsHeight);
     ctx.strokeStyle = INK;
     ctx.lineWidth = 10;
     for (let i = 1; i <= 3; i++) {
-      const bx = cellX + 36 + ((cellS - 72) * i) / 4;
+      const bx = cellX + 34 + ((cellS - 68) * i) / 4;
       ctx.beginPath();
-      ctx.moveTo(bx, cellY + 36);
-      ctx.lineTo(bx, cellY + cellS - 36);
+      ctx.moveTo(bx, barsTop);
+      ctx.lineTo(bx, barsTop + barsHeight);
       ctx.stroke();
     }
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 5;
+    ctx.strokeRect(cellX + 34, barsTop, cellS - 68, barsHeight);
 
+    ctx.fillStyle = CREAM;
+    ctx.fillRect(cellX + 16, cellY + cellS - 66, cellS - 32, 48);
     ctx.fillStyle = INK;
-    ctx.font = `800 32px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('ÎNCHISOARE', cellX + cellS / 2, cellY + cellS - 18);
+    drawFittedText(ctx, 'ÎNCHISOARE', cellX + cellS / 2, cellY + cellS - 41, cellS - 44, 34, 20, 800);
 
+    // Clean visiting label without awkward separated "DOAR"
     ctx.fillStyle = EMERALD;
-    ctx.font = `800 38px ${FONT_FAMILY}`;
-    ctx.fillText('ÎN VIZITĂ', size * 0.5, size * 0.86);
-
-    ctx.save();
-    ctx.translate(size * 0.14, size * 0.44);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillText('DOAR', 0, 0);
-    ctx.restore();
+    drawFittedText(ctx, 'ÎN VIZITĂ', size * 0.56, size * 0.87, size * 0.68, 40, 26, 800);
     return;
   }
 
   if (space.kind === 'free_parking') {
-    ctx.fillStyle = '#DCEAD9';
+    ctx.fillStyle = SAGE;
     ctx.fillRect(18, 18, size - 36, size - 36);
 
     ctx.fillStyle = '#D02E2A';
@@ -330,7 +437,7 @@ function drawCornerTexture(ctx: CanvasRenderingContext2D, space: BoardSpace, siz
   ctx.lineTo(size / 2 + 12, size * 0.44 + 24);
   ctx.stroke();
 
-  ctx.fillStyle = '#B91C1C';
+  ctx.fillStyle = TERRACOTTA;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `800 46px ${FONT_FAMILY}`;
@@ -338,27 +445,31 @@ function drawCornerTexture(ctx: CanvasRenderingContext2D, space: BoardSpace, siz
   ctx.fillText('ÎNCHISOARE', size / 2, size * 0.76);
 }
 
-export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.CanvasTexture {
+export function drawTileToCanvas(
+  canvas: HTMLCanvasElement,
+  space: BoardSpace,
+  visual: TileVisualState = DEFAULT_TILE_VISUAL,
+): void {
   const isCorner =
     space.kind === 'start' ||
     space.kind === 'jail' ||
     space.kind === 'free_parking' ||
     space.kind === 'go_to_jail';
 
-  const w = isCorner ? 512 : 256;
-  const h = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  const w = canvas.width;
+  const h = canvas.height;
   const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
 
   if (isCorner) {
     drawCornerTexture(ctx, space, w);
-    return configureTexture(canvas, maxAnisotropy);
+    return;
   }
 
+  const hasOwnerPill = Boolean(visual.ownerLabel && visual.ownerColor && !visual.hasGroupMonopoly);
+
   // Base background & classic emerald border
-  ctx.fillStyle = CREAM;
+  ctx.fillStyle = visual.isMortgaged ? MORTGAGED_BG : CREAM;
   ctx.fillRect(0, 0, w, h);
   ctx.strokeStyle = EMERALD;
   ctx.lineWidth = 8;
@@ -376,67 +487,100 @@ export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.C
     ctx.lineTo(w - 4, bandH + 8);
     ctx.stroke();
 
-    // City label inside or just below band
-    if (space.city) {
-      ctx.fillStyle = meta.textHex;
-      ctx.font = `800 21px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(space.city.toUpperCase(), w / 2, bandH * 0.55 + 6);
+    if (visual.isMortgaged) {
+      drawMortgageOverlay(ctx, 8, bandH + 11, w - 16, h - bandH - 19);
     }
 
-    // Street name
+    if (space.city) {
+      ctx.fillStyle = meta.textHex;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawFittedText(ctx, space.city.toUpperCase(), w / 2, bandH * 0.55 + 6, w - 26, 22, 13, 800);
+    }
+
+    // Street name stays crisp & readable even when mortgaged
     ctx.fillStyle = INK;
     ctx.font = `700 28px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    drawWrappedText(ctx, space.shortName, w / 2, bandH + 38, w - 34, 34, 4);
+    drawWrappedText(ctx, space.shortName, w / 2, bandH + 34, w - 34, 34, 4);
 
-    // Price
-    ctx.fillStyle = EMERALD;
-    ctx.font = `800 34px ${FONT_FAMILY}`;
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`M${space.price}`, w / 2, h - 28);
+    if (visual.isMortgaged) {
+      drawMortgageStamp(ctx, w, hasOwnerPill ? h - 98 : h - 54);
+    } else {
+      ctx.fillStyle = EMERALD;
+      ctx.font = `800 34px ${FONT_FAMILY}`;
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(`M${space.price}`, w / 2, hasOwnerPill ? h - 72 : h - 26);
+    }
+
+    if (hasOwnerPill) {
+      drawOwnerPill(ctx, w, h, visual.ownerLabel!, visual.ownerColor!);
+    }
   } else if (space.kind === 'airport') {
+    const bandH = 108;
     ctx.fillStyle = '#E8EFE7';
-    ctx.fillRect(8, 8, w - 16, 108);
+    ctx.fillRect(8, 8, w - 16, bandH);
+    if (visual.isMortgaged) {
+      drawMortgageOverlay(ctx, 8, bandH + 8, w - 16, h - bandH - 16);
+    }
     ctx.fillStyle = EMERALD;
     ctx.font = `800 20px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('AEROPORT', w / 2, 62);
 
-    drawAirplane(ctx, w / 2, 238, 128);
+    drawAirplane(ctx, w / 2, hasOwnerPill ? 212 : 232, hasOwnerPill ? 112 : 124);
 
     ctx.fillStyle = INK;
     ctx.font = `700 26px ${FONT_FAMILY}`;
     ctx.textBaseline = 'top';
-    drawWrappedText(ctx, space.shortName, w / 2, 318, w - 32, 32, 3);
+    drawWrappedText(ctx, space.shortName, w / 2, hasOwnerPill ? 286 : 310, w - 32, 31, 3);
 
-    ctx.fillStyle = EMERALD;
-    ctx.font = `800 34px ${FONT_FAMILY}`;
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`M${space.price}`, w / 2, h - 26);
+    if (visual.isMortgaged) {
+      drawMortgageStamp(ctx, w, hasOwnerPill ? h - 96 : h - 52);
+    } else {
+      ctx.fillStyle = EMERALD;
+      ctx.font = `800 33px ${FONT_FAMILY}`;
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(`M${space.price}`, w / 2, hasOwnerPill ? h - 70 : h - 24);
+    }
+
+    if (hasOwnerPill) {
+      drawOwnerPill(ctx, w, h, visual.ownerLabel!, visual.ownerColor!);
+    }
   } else if (space.kind === 'utility') {
+    const bandH = 96;
     ctx.fillStyle = '#ECEFE9';
-    ctx.fillRect(8, 8, w - 16, 96);
+    ctx.fillRect(8, 8, w - 16, bandH);
+    if (visual.isMortgaged) {
+      drawMortgageOverlay(ctx, 8, bandH + 8, w - 16, h - bandH - 16);
+    }
     ctx.fillStyle = MUTED;
     ctx.font = `800 19px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('UTILITATE', w / 2, 56);
 
-    drawUtilityIcon(ctx, space.utilityIcon ?? 'gas', w / 2, 224, 126);
+    drawUtilityIcon(ctx, space.utilityIcon ?? 'gas', w / 2, hasOwnerPill ? 202 : 220, hasOwnerPill ? 110 : 124);
 
     ctx.fillStyle = INK;
     ctx.font = `700 27px ${FONT_FAMILY}`;
     ctx.textBaseline = 'top';
-    drawWrappedText(ctx, space.shortName, w / 2, 318, w - 32, 33, 3);
+    drawWrappedText(ctx, space.shortName, w / 2, hasOwnerPill ? 286 : 312, w - 32, 32, 3);
 
-    ctx.fillStyle = EMERALD;
-    ctx.font = `800 34px ${FONT_FAMILY}`;
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`M${space.price}`, w / 2, h - 26);
+    if (visual.isMortgaged) {
+      drawMortgageStamp(ctx, w, hasOwnerPill ? h - 96 : h - 52);
+    } else {
+      ctx.fillStyle = EMERALD;
+      ctx.font = `800 33px ${FONT_FAMILY}`;
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(`M${space.price}`, w / 2, hasOwnerPill ? h - 70 : h - 24);
+    }
+
+    if (hasOwnerPill) {
+      drawOwnerPill(ctx, w, h, visual.ownerLabel!, visual.ownerColor!);
+    }
   } else if (space.kind === 'chance') {
     ctx.fillStyle = '#FBF1E3';
     ctx.fillRect(8, 8, w - 16, h - 16);
@@ -467,7 +611,6 @@ export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.C
     ctx.textBaseline = 'top';
     drawWrappedText(ctx, 'IMPOZIT\nPE VENIT', w / 2, 54, w - 28, 32, 2);
 
-    // Diamond emblem
     ctx.fillStyle = INK;
     ctx.beginPath();
     ctx.moveTo(w / 2, 184);
@@ -477,7 +620,7 @@ export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.C
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = '#B91C1C';
+    ctx.fillStyle = TERRACOTTA;
     ctx.font = `800 32px ${FONT_FAMILY}`;
     ctx.textBaseline = 'bottom';
     ctx.fillText(`Plătești M${space.taxAmount}`, w / 2, h - 42);
@@ -502,7 +645,7 @@ export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.C
   } else if (space.kind === 'birthday') {
     ctx.fillStyle = '#F9ECEB';
     ctx.fillRect(8, 8, w - 16, h - 16);
-    ctx.fillStyle = '#B91C1C';
+    ctx.fillStyle = TERRACOTTA;
     ctx.font = `800 23px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -513,8 +656,115 @@ export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.C
     ctx.textBaseline = 'bottom';
     drawWrappedText(ctx, 'M100 sau\nBilet Autobuz', w / 2, h - 92, w - 24, 26, 2);
   }
+}
 
-  return configureTexture(canvas, maxAnisotropy);
+export function createTileCanvasTexture(
+  space: BoardSpace,
+  maxAnisotropy = 4,
+): { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture } {
+  const isCorner =
+    space.kind === 'start' ||
+    space.kind === 'jail' ||
+    space.kind === 'free_parking' ||
+    space.kind === 'go_to_jail';
+  const canvas = document.createElement('canvas');
+  canvas.width = isCorner ? 512 : 256;
+  canvas.height = 512;
+  drawTileToCanvas(canvas, space, DEFAULT_TILE_VISUAL);
+  const texture = configureTexture(canvas, maxAnisotropy);
+  return { canvas, texture };
+}
+
+export function createTileTexture(space: BoardSpace, maxAnisotropy = 4): THREE.CanvasTexture {
+  return createTileCanvasTexture(space, maxAnisotropy).texture;
+}
+
+function drawGoldStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = '#FDE047';
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rad = i % 2 === 0 ? r : r * 0.46;
+    const x = Math.cos(angle) * rad;
+    const y = Math.sin(angle) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawCityBannerToCanvas(
+  canvas: HTMLCanvasElement,
+  banner: CityBannerDisplay,
+): void {
+  const w = canvas.width;
+  const h = canvas.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const hasMonopoly = Boolean(banner.monopolyOwnerName && banner.monopolyOwnerColor);
+  const pad = 6;
+  const r = (h - pad * 2) / 2;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, r);
+  if (hasMonopoly) {
+    ctx.fillStyle = banner.monopolyOwnerColor!;
+    ctx.fill();
+    ctx.strokeStyle = '#FEF3C7';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = 'rgba(246, 245, 240, 0.96)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(29, 91, 58, 0.45)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Saturated city color dot on the left
+  const dotX = pad + 34;
+  const dotY = h / 2;
+  ctx.beginPath();
+  ctx.arc(dotX, dotY, 17, 0, Math.PI * 2);
+  ctx.fillStyle = banner.groupHex;
+  ctx.fill();
+  ctx.strokeStyle = hasMonopoly ? '#FFFFFF' : 'rgba(30, 42, 34, 0.25)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  if (hasMonopoly) {
+    drawGoldStar(ctx, w - pad - 30, dotY, 15);
+    const label = `${banner.city.toUpperCase()} · ${banner.monopolyOwnerName!.toUpperCase()}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawFittedText(ctx, label, w / 2 + 4, dotY + 1, w - 134, 30, 16, 800);
+  } else {
+    ctx.fillStyle = INK;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawFittedText(ctx, banner.city.toUpperCase(), w / 2 + 16, dotY + 1, w - 104, 30, 18, 800);
+  }
+}
+
+export function createCityBannerCanvasTexture(
+  maxAnisotropy = 4,
+): { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 92;
+  const texture = configureTexture(canvas, maxAnisotropy);
+  return { canvas, texture };
 }
 
 export function createCenterBoardTexture(maxAnisotropy = 4): THREE.CanvasTexture {
@@ -524,11 +774,9 @@ export function createCenterBoardTexture(maxAnisotropy = 4): THREE.CanvasTexture
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Soft sage Monopoly felt-paper base
   ctx.fillStyle = SAGE;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle paper grain specks (cheap 1-time draw)
   ctx.fillStyle = 'rgba(29, 91, 58, 0.03)';
   for (let i = 0; i < 600; i++) {
     const x = (i * 197) % size;
@@ -536,14 +784,12 @@ export function createCenterBoardTexture(maxAnisotropy = 4): THREE.CanvasTexture
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Double classic emerald border
   ctx.strokeStyle = EMERALD;
   ctx.lineWidth = 10;
   ctx.strokeRect(20, 20, size - 40, size - 40);
   ctx.lineWidth = 3;
   ctx.strokeRect(36, 36, size - 72, size - 72);
 
-  // Deck placement guides matching Deck3D coordinates
   const drawDeckOutline = (cx: number, cy: number, angle: number, label: string, color: string) => {
     ctx.save();
     ctx.translate(cx, cy);
@@ -565,18 +811,15 @@ export function createCenterBoardTexture(maxAnisotropy = 4): THREE.CanvasTexture
   drawDeckOutline(754, 764, -0.785, 'ȘANSĂ', 'rgba(180, 83, 9, 0.65)');
   drawDeckOutline(754, 260, 0.785, 'BILETE DE AUTOBUZ', 'rgba(29, 91, 58, 0.65)');
 
-  // Diagonal classic Monopoly Mega Romania emblem
   ctx.save();
   ctx.translate(size / 2, size / 2);
   ctx.rotate(-Math.PI / 4);
 
-  // Subtle ribbon shadow
   ctx.fillStyle = 'rgba(29, 43, 33, 0.14)';
   ctx.beginPath();
   ctx.roundRect(-306, -80, 612, 168, 16);
   ctx.fill();
 
-  // Red banner box
   ctx.fillStyle = '#CE2424';
   ctx.strokeStyle = CREAM;
   ctx.lineWidth = 10;
@@ -591,7 +834,6 @@ export function createCenterBoardTexture(maxAnisotropy = 4): THREE.CanvasTexture
   ctx.textBaseline = 'middle';
   ctx.fillText('MONOPOLY', 0, -10);
 
-  // Subtitle pill below banner
   ctx.fillStyle = CREAM;
   ctx.strokeStyle = EMERALD;
   ctx.lineWidth = 5;
@@ -606,7 +848,6 @@ export function createCenterBoardTexture(maxAnisotropy = 4): THREE.CanvasTexture
 
   ctx.restore();
 
-  // Subtle bottom corner mark
   ctx.fillStyle = 'rgba(29, 91, 58, 0.55)';
   ctx.font = `700 20px ${FONT_FAMILY}`;
   ctx.textAlign = 'center';
@@ -680,7 +921,6 @@ export function createStudioWoodTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#C9AC87';
   ctx.fillRect(0, 0, size, size);
 
-  // Warm matte oak grain lines
   for (let y = 0; y < size; y += 2) {
     const shade = Math.sin(y * 0.09) * 8 + Math.sin(y * 0.31) * 4;
     const r = Math.min(255, Math.max(0, Math.round(201 + shade)));
@@ -690,7 +930,6 @@ export function createStudioWoodTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, y, size, 2);
   }
 
-  // Plank seams
   ctx.strokeStyle = 'rgba(116, 86, 54, 0.22)';
   ctx.lineWidth = 2;
   for (let y = 128; y < size; y += 128) {

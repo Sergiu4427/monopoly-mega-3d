@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import type { ThreeEvent } from '@react-three/fiber';
 import { BOARD_SPACES } from '../../data/megaRomaniaBoard';
-import type { BoardSpace } from '../../types/game';
+import {
+  CITY_BANNER_LAYOUT,
+  computeBoardOwnershipDisplay,
+  type CityBannerDisplay,
+} from '../../engine/boardDisplay';
+import type { BoardSpace, PlayerRecord, PropertyStateRecord } from '../../types/game';
 import {
   BOARD_CENTER_SIZE,
   BOARD_HEIGHT,
@@ -13,14 +18,20 @@ import {
 import {
   createCardDeckTopTexture,
   createCenterBoardTexture,
+  createCityBannerCanvasTexture,
   createStudioWoodTexture,
-  createTileTexture,
+  createTileCanvasTexture,
+  drawCityBannerToCanvas,
+  drawTileToCanvas,
 } from './boardTextures';
 
 interface Board3DProps {
+  players: PlayerRecord[];
+  properties: PropertyStateRecord[];
   selectedSpaceIndex: number | null;
   selectableSpaces: ReadonlySet<number> | null;
   highlightTone?: 'triple' | 'auction' | 'bus';
+  maxAnisotropy?: number;
   onSelectSpace: (index: number) => void;
 }
 
@@ -29,15 +40,25 @@ interface CardDeck3DProps {
   rotationY: number;
   kind: 'chance' | 'community' | 'bus';
   edgeColor: string;
+  maxAnisotropy: number;
 }
 
-function CardDeck3D({ position, rotationY, kind, edgeColor }: CardDeck3DProps) {
-  const topTexture = useMemo(() => createCardDeckTopTexture(kind, 4), [kind]);
+const CardDeck3D = memo(function CardDeck3D({
+  position,
+  rotationY,
+  kind,
+  edgeColor,
+  maxAnisotropy,
+}: CardDeck3DProps) {
+  const topTexture = useMemo(
+    () => createCardDeckTopTexture(kind, maxAnisotropy),
+    [kind, maxAnisotropy],
+  );
   useEffect(() => () => topTexture.dispose(), [topTexture]);
 
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
-      <mesh position={[0, 0.11, 0]} castShadow receiveShadow>
+      <mesh position={[0, 0.11, 0]} receiveShadow>
         <boxGeometry args={[2.52, 0.22, 1.58]} />
         <meshStandardMaterial color={edgeColor} roughness={0.62} metalness={0.04} />
       </mesh>
@@ -51,10 +72,65 @@ function CardDeck3D({ position, rotationY, kind, edgeColor }: CardDeck3DProps) {
       </mesh>
     </group>
   );
+});
+
+interface CityBanner3DProps {
+  banner: CityBannerDisplay;
+  x: number;
+  z: number;
+  rotY: number;
+  width: number;
+  height: number;
+  fontVersion: number;
+  maxAnisotropy: number;
 }
+
+const CityBannerPlane = memo(function CityBannerPlane({
+  banner,
+  x,
+  z,
+  rotY,
+  width,
+  height,
+  fontVersion,
+  maxAnisotropy,
+}: CityBanner3DProps) {
+  const { canvas, texture } = useMemo(
+    () => createCityBannerCanvasTexture(maxAnisotropy),
+    [maxAnisotropy],
+  );
+
+  useEffect(() => () => texture.dispose(), [texture]);
+
+  useEffect(() => {
+    drawCityBannerToCanvas(canvas, banner);
+    texture.needsUpdate = true;
+  }, [
+    canvas,
+    texture,
+    banner.city,
+    banner.groupHex,
+    banner.monopolyOwnerName,
+    banner.monopolyOwnerColor,
+    fontVersion,
+  ]);
+
+  return (
+    <group position={[x, BOARD_TOP_Y + 0.015, z]} rotation={[0, rotY, 0]}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[width, height]} />
+        <meshBasicMaterial map={texture} transparent depthWrite={false} />
+      </mesh>
+    </group>
+  );
+});
 
 interface TileMeshProps {
   space: BoardSpace;
+  ownerLabel: string | null;
+  ownerColor: string | null;
+  isMortgaged: boolean;
+  hasGroupMonopoly: boolean;
   isSelected: boolean;
   isSelectable: boolean;
   highlightTone: 'triple' | 'auction' | 'bus';
@@ -62,10 +138,15 @@ interface TileMeshProps {
   onHover: (index: number | null) => void;
   onSelect: (index: number) => void;
   fontVersion: number;
+  maxAnisotropy: number;
 }
 
-function TileMesh({
+const TileMesh = memo(function TileMesh({
   space,
+  ownerLabel,
+  ownerColor,
+  isMortgaged,
+  hasGroupMonopoly,
   isSelected,
   isSelectable,
   highlightTone,
@@ -73,11 +154,26 @@ function TileMesh({
   onHover,
   onSelect,
   fontVersion,
+  maxAnisotropy,
 }: TileMeshProps) {
   const transform = useMemo(() => getSpaceTransform(space.index), [space.index]);
-  const texture = useMemo(() => createTileTexture(space, 4), [space, fontVersion]);
+  // Allocate canvas & texture ONCE per tile; redraw in-place on visual change.
+  const { canvas, texture } = useMemo(
+    () => createTileCanvasTexture(space, maxAnisotropy),
+    [space.key, maxAnisotropy],
+  );
 
   useEffect(() => () => texture.dispose(), [texture]);
+
+  useEffect(() => {
+    drawTileToCanvas(canvas, space, {
+      ownerLabel,
+      ownerColor,
+      isMortgaged,
+      hasGroupMonopoly,
+    });
+    texture.needsUpdate = true;
+  }, [canvas, texture, space, ownerLabel, ownerColor, isMortgaged, hasGroupMonopoly, fontVersion]);
 
   const handleClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
@@ -146,12 +242,15 @@ function TileMesh({
       )}
     </group>
   );
-}
+});
 
-export function Board3D({
+export const Board3D = memo(function Board3D({
+  players,
+  properties,
   selectedSpaceIndex,
   selectableSpaces,
   highlightTone = 'triple',
+  maxAnisotropy = 4,
   onSelectSpace,
 }: Board3DProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
@@ -170,8 +269,16 @@ export function Board3D({
     };
   }, []);
 
+  const display = useMemo(
+    () => computeBoardOwnershipDisplay(players, properties),
+    [players, properties],
+  );
+
   const woodTexture = useMemo(() => createStudioWoodTexture(), []);
-  const centerTexture = useMemo(() => createCenterBoardTexture(4), [fontVersion]);
+  const centerTexture = useMemo(
+    () => createCenterBoardTexture(maxAnisotropy),
+    [fontVersion, maxAnisotropy],
+  );
 
   useEffect(() => () => woodTexture.dispose(), [woodTexture]);
   useEffect(() => () => centerTexture.dispose(), [centerTexture]);
@@ -188,7 +295,7 @@ export function Board3D({
         <meshStandardMaterial color="#E6E1D5" roughness={0.95} metalness={0.0} />
       </mesh>
 
-      <mesh position={[0, BOARD_HEIGHT / 2, 0]} castShadow receiveShadow>
+      <mesh position={[0, BOARD_HEIGHT / 2, 0]} receiveShadow>
         <boxGeometry args={[BOARD_OUTER, BOARD_HEIGHT, BOARD_OUTER]} />
         <meshStandardMaterial color="#1D5B3A" roughness={0.55} metalness={0.08} />
       </mesh>
@@ -208,33 +315,62 @@ export function Board3D({
         rotationY={Math.PI / 4}
         kind="community"
         edgeColor="#EAECE6"
+        maxAnisotropy={maxAnisotropy}
       />
       <CardDeck3D
         position={[2.68, BOARD_TOP_Y + 0.008, 2.78]}
         rotationY={Math.PI / 4}
         kind="chance"
         edgeColor="#F1E6D6"
+        maxAnisotropy={maxAnisotropy}
       />
       <CardDeck3D
         position={[2.68, BOARD_TOP_Y + 0.008, -2.78]}
         rotationY={-Math.PI / 4}
         kind="bus"
         edgeColor="#E4EDE6"
+        maxAnisotropy={maxAnisotropy}
       />
 
-      {BOARD_SPACES.map((space) => (
-        <TileMesh
-          key={space.key}
-          space={space}
-          isSelected={selectedSpaceIndex === space.index}
-          isSelectable={Boolean(selectableSpaces?.has(space.index))}
-          highlightTone={highlightTone}
-          isHovered={hoveredIndex === space.index}
-          onHover={setHoveredIndex}
-          onSelect={onSelectSpace}
-          fontVersion={fontVersion}
-        />
-      ))}
+      {CITY_BANNER_LAYOUT.map((placement) => {
+        const banner = display.cityBanners.find((b) => b.group === placement.group);
+        if (!banner) return null;
+        return (
+          <CityBannerPlane
+            key={placement.group}
+            banner={banner}
+            x={placement.x}
+            z={placement.z}
+            rotY={placement.rotY}
+            width={placement.width}
+            height={placement.height}
+            fontVersion={fontVersion}
+            maxAnisotropy={maxAnisotropy}
+          />
+        );
+      })}
+
+      {BOARD_SPACES.map((space) => {
+        const tileVisual = display.tilesByKey[space.key];
+        return (
+          <TileMesh
+            key={space.key}
+            space={space}
+            ownerLabel={tileVisual?.tileOwnerLabel ?? null}
+            ownerColor={tileVisual?.ownerColor ?? null}
+            isMortgaged={Boolean(tileVisual?.isMortgaged)}
+            hasGroupMonopoly={Boolean(tileVisual?.hasGroupMonopoly)}
+            isSelected={selectedSpaceIndex === space.index}
+            isSelectable={Boolean(selectableSpaces?.has(space.index))}
+            highlightTone={highlightTone}
+            isHovered={hoveredIndex === space.index}
+            onHover={setHoveredIndex}
+            onSelect={onSelectSpace}
+            fontVersion={fontVersion}
+            maxAnisotropy={maxAnisotropy}
+          />
+        );
+      })}
     </group>
   );
-}
+});

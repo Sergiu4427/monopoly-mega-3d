@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Music, Volume2, VolumeX } from 'lucide-react';
-import { soundEngine, type AudioPreferences } from '../../audio/soundEngine';
+import { Music, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { MUSIC_TRACKS, soundEngine, type AudioPreferences } from '../../audio/soundEngine';
 
 export function AudioControlPopover() {
   const [open, setOpen] = useState(false);
@@ -60,7 +60,7 @@ export function AudioControlPopover() {
           id="audio-popover"
           role="dialog"
           aria-label="Setări sunet"
-          className="hud-panel-solid absolute right-0 top-10 z-50 w-60 rounded-2xl p-3 text-xs"
+          className="hud-panel-solid absolute right-0 top-10 z-50 w-64 rounded-2xl p-3 text-xs"
         >
           <div className="mb-2.5 flex items-center justify-between border-b border-studio-border pb-2">
             <span className="font-extrabold uppercase tracking-wider text-studio-ink text-[10px]">
@@ -129,6 +129,55 @@ export function AudioControlPopover() {
                 aria-label="Volum muzică"
                 className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-stone-200 accent-studio-emerald"
               />
+
+              {/* Track selector + next button */}
+              <div className="pt-1">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-studio-muted">
+                    Piesă
+                  </span>
+                  <button
+                    type="button"
+                    id="btn-next-track"
+                    onClick={() => {
+                      void soundEngine.unlock();
+                      soundEngine.nextMusicTrack();
+                      soundEngine.playSfx('ui_tap');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-studio-border bg-white px-1.5 py-0.5 text-[10px] font-bold text-studio-ink transition hover:bg-studio-sage/50"
+                    title="Piesa următoare"
+                    aria-label="Piesa următoare"
+                  >
+                    <SkipForward className="h-2.5 w-2.5 text-studio-emerald" />
+                    Următoarea
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {MUSIC_TRACKS.map((track) => {
+                    const selected = prefs.musicTrack === track.id;
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        id={`btn-track-${track.id}`}
+                        onClick={() => {
+                          void soundEngine.unlock();
+                          soundEngine.setMusicTrack(track.id);
+                          soundEngine.playSfx('ui_tap');
+                        }}
+                        className={`rounded-lg border px-2 py-1 text-left text-[10px] font-bold transition ${
+                          selected
+                            ? 'border-studio-emerald bg-studio-emerald text-white'
+                            : 'border-studio-border bg-white text-studio-ink hover:bg-studio-sage/40'
+                        }`}
+                        title={track.label}
+                      >
+                        {track.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* SFX control */}

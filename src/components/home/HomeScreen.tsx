@@ -220,7 +220,7 @@ export function HomeScreen({
 
             <div className="flex items-center justify-between rounded-xl border border-studio-border bg-studio-cream px-3 py-1.5 text-[11px] text-studio-muted">
               <span className="truncate">{backendMode === 'supabase' ? 'Sincronizare realtime activă' : 'Configurează .env.local pentru Supabase'}</span>
-              <span className="ml-2 shrink-0 font-semibold text-studio-ink">v1.0.0</span>
+              <span className="ml-2 shrink-0 font-semibold text-studio-ink">v1.1.0</span>
             </div>
           </div>
         </section>

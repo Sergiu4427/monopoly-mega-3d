@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
@@ -14,6 +14,7 @@ const OVERVIEW_POS = new THREE.Vector3(0, 17.8, 16.0);
 const OVERVIEW_TARGET = new THREE.Vector3(0, 0.2, 0.9);
 const DICE_POS = new THREE.Vector3(0, 9.8, 7.6);
 const DICE_TARGET = new THREE.Vector3(0, BOARD_TOP_Y + 0.3, 0.2);
+const VICTORY_TARGET = new THREE.Vector3(0, 0.35, 0);
 
 interface CameraRigProps {
   command: CameraCommand | null;
@@ -25,7 +26,7 @@ interface CameraRigProps {
   movingTokenPosRef: React.MutableRefObject<THREE.Vector3 | null>;
 }
 
-export function CameraRig({
+export const CameraRig = memo(function CameraRig({
   command,
   autoCamEnabled,
   turnPhase,
@@ -43,6 +44,10 @@ export function CameraRig({
   const prevOverviewActionRef = useRef(isOverviewAction);
   const victoryAngleRef = useRef(0);
   const prevFinishedRef = useRef(isFinished);
+
+  const scratchDirRef = useRef(new THREE.Vector3());
+  const scratchTargetRef = useRef(new THREE.Vector3());
+  const scratchPosRef = useRef(new THREE.Vector3());
 
   const focusOnSpace = (spaceIndex: number) => {
     const t = getSpaceTransform(spaceIndex);
@@ -93,7 +98,6 @@ export function CameraRig({
     }
 
     if (phaseChanged || overviewChanged) {
-      // Allow fresh turn events to guide the camera again unless disabled
       userOverrideRef.current = false;
     }
     if (userOverrideRef.current) return;
@@ -123,15 +127,14 @@ export function CameraRig({
     if (isFinished && !userOverrideRef.current && !goalPos.current) {
       victoryAngleRef.current += dt * 0.18;
       const radius = 18.2;
-      const desiredPos = new THREE.Vector3(
+      scratchPosRef.current.set(
         Math.sin(victoryAngleRef.current) * radius,
         12.2,
         Math.cos(victoryAngleRef.current) * radius,
       );
-      const desiredTarget = new THREE.Vector3(0, 0.35, 0);
       const alpha = 1 - Math.exp(-dt * 2.5);
-      camera.position.lerp(desiredPos, alpha);
-      controls.target.lerp(desiredTarget, alpha);
+      camera.position.lerp(scratchPosRef.current, alpha);
+      controls.target.lerp(VICTORY_TARGET, alpha);
       controls.update();
     } else if (
       autoCamEnabled &&
@@ -140,17 +143,17 @@ export function CameraRig({
       movingTokenPosRef.current
     ) {
       const tokenPos = movingTokenPosRef.current;
-      const dir = new THREE.Vector3(tokenPos.x, 0, tokenPos.z);
-      if (dir.lengthSq() < 0.05) dir.set(0, 0, 1);
-      dir.normalize();
-      const desiredTarget = new THREE.Vector3(tokenPos.x, BOARD_TOP_Y + 0.12, tokenPos.z);
-      const desiredPos = desiredTarget
-        .clone()
-        .addScaledVector(dir, 5.8)
-        .add(new THREE.Vector3(0, 6.4, 0));
+      scratchDirRef.current.set(tokenPos.x, 0, tokenPos.z);
+      if (scratchDirRef.current.lengthSq() < 0.05) scratchDirRef.current.set(0, 0, 1);
+      scratchDirRef.current.normalize();
+      scratchTargetRef.current.set(tokenPos.x, BOARD_TOP_Y + 0.12, tokenPos.z);
+      scratchPosRef.current
+        .copy(scratchTargetRef.current)
+        .addScaledVector(scratchDirRef.current, 5.8);
+      scratchPosRef.current.y += 6.4;
       const alpha = 1 - Math.exp(-dt * 5.2);
-      camera.position.lerp(desiredPos, alpha);
-      controls.target.lerp(desiredTarget, alpha);
+      camera.position.lerp(scratchPosRef.current, alpha);
+      controls.target.lerp(scratchTargetRef.current, alpha);
       controls.update();
     } else if (goalPos.current && goalTarget.current) {
       const alpha = 1 - Math.exp(-dt * 6.0);
@@ -183,11 +186,10 @@ export function CameraRig({
       maxPolarAngle={Math.PI / 2 - 0.14}
       screenSpacePanning={false}
       onStart={() => {
-        // User always wins immediately when dragging/zooming
         userOverrideRef.current = true;
         goalPos.current = null;
         goalTarget.current = null;
       }}
     />
   );
-}
+});
