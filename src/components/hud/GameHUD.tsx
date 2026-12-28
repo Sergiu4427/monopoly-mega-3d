@@ -1,0 +1,257 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Bus,
+  Compass,
+  Crosshair,
+  Lock,
+  Maximize2,
+  Minimize2,
+  QrCode,
+  Video,
+  VideoOff,
+} from 'lucide-react';
+import { formatMoney } from '../../engine/megaRules';
+import { formatDiceSummary } from '../../engine/turnEngine';
+import { getBackendMode } from '../../services/gameRepository';
+import type { RoomSnapshot } from '../../types/game';
+import { TokenIcon } from '../icons/TokenIcons';
+
+interface GameHUDProps {
+  snapshot: RoomSnapshot;
+  readOnly: boolean;
+  autoCamEnabled: boolean;
+  onToggleAutoCam: () => void;
+  onExitHome: () => void;
+  onOverviewCamera: () => void;
+  onFocusPlayerSpace: (spaceIndex: number) => void;
+  onOpenQr: () => void;
+}
+
+function isIosSafariLike(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua);
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return isIOS && !isStandalone;
+}
+
+export function GameHUD({
+  snapshot,
+  readOnly,
+  autoCamEnabled,
+  onToggleAutoCam,
+  onExitHome,
+  onOverviewCamera,
+  onFocusPlayerSpace,
+  onOpenQr,
+}: GameHUDProps) {
+  const { game, players } = snapshot;
+  const backendMode = getBackendMode();
+  const activePlayer =
+    players.find((p) => p.id === game.current_turn_player_id) ?? players[0] ?? null;
+  const diceSummary =
+    game.turn_phase !== 'rolling' ? formatDiceSummary(game.dice_state) : '';
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showIosTip, setShowIosTip] = useState(false);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    const el = document.documentElement;
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+    if (isIosSafariLike()) {
+      setShowIosTip(true);
+      window.setTimeout(() => setShowIosTip(false), 6000);
+    } else {
+      setShowIosTip((prev) => !prev);
+    }
+  };
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20">
+      {/* Top-left compact room pill */}
+      <div className="safe-top safe-left pointer-events-auto fixed flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onExitHome}
+          className="hud-panel inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold text-studio-ink transition hover:bg-white"
+          title="Înapoi la pagina principală"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Home</span>
+        </button>
+
+        <div className="hud-panel inline-flex h-8 items-center gap-2 rounded-xl px-2.5 text-[11px]">
+          <span className="font-extrabold tracking-[0.16em] text-studio-emerald tabular-nums">
+            {game.room_code}
+          </span>
+          <span className="h-3 w-px bg-studio-border" />
+          <span className="font-semibold text-studio-muted">
+            {readOnly ? 'Vizionare' : backendMode === 'supabase' ? 'Live' : 'Demo'}
+          </span>
+        </div>
+      </div>
+
+      {/* Top-center mini dice summary & last event ticker */}
+      {(diceSummary || game.last_event?.message) && (
+        <div className="safe-top pointer-events-none fixed left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
+          {diceSummary && (
+            <div
+              id="dice-result-banner"
+              className="hud-panel whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-extrabold text-studio-ink tabular-nums"
+            >
+              {diceSummary}
+            </div>
+          )}
+          {game.last_event?.message && !diceSummary && (
+            <div className="hud-panel hidden max-w-[300px] truncate rounded-full px-3 py-1 text-[10px] font-semibold text-studio-muted md:block">
+              {game.last_event.message}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Top-right compact controls */}
+      <div className="safe-top safe-right pointer-events-auto fixed flex flex-col items-end gap-1.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            id="btn-toggle-autocam"
+            onClick={onToggleAutoCam}
+            className={`hud-panel inline-flex h-8 items-center gap-1 rounded-xl px-2 text-[10px] font-bold transition ${
+              autoCamEnabled
+                ? 'bg-studio-sage/90 text-studio-emerald'
+                : 'text-studio-muted hover:bg-white'
+            }`}
+            title="Urmărire automată a camerei"
+          >
+            {autoCamEnabled ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
+            <span className="hidden lg:inline">Auto-Cam: {autoCamEnabled ? 'ON' : 'OFF'}</span>
+            <span className="lg:hidden">{autoCamEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-cam-overview"
+            onClick={onOverviewCamera}
+            className="hud-panel inline-flex h-8 items-center gap-1 rounded-xl px-2 text-[11px] font-bold text-studio-ink transition hover:bg-white"
+            title="Vedere Generală"
+          >
+            <Compass className="h-3.5 w-3.5 text-studio-emerald" />
+            <span className="hidden md:inline">Generală</span>
+          </button>
+
+          {activePlayer && (
+            <button
+              type="button"
+              id="btn-cam-center"
+              onClick={() => onFocusPlayerSpace(activePlayer.position)}
+              className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
+              title="Centrare pe jucătorul la rând"
+              aria-label="Centrare"
+            >
+              <Crosshair className="h-3.5 w-3.5 text-studio-emerald" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            id="btn-open-qr"
+            onClick={onOpenQr}
+            className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
+            title="Cod QR invitație"
+            aria-label="Cod QR invitație"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            id="btn-toggle-fullscreen"
+            onClick={handleToggleFullscreen}
+            className="hud-panel inline-flex h-8 w-8 items-center justify-center rounded-xl text-studio-ink transition hover:bg-white"
+            title="Ecran complet"
+            aria-label="Ecran complet"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+
+        {showIosTip && (
+          <div className="hud-panel rounded-xl px-2.5 py-1 text-[10px] font-semibold text-studio-ink">
+            iOS Safari: apasă Share → Add to Home Screen pentru fullscreen
+          </div>
+        )}
+      </div>
+
+      {/* Left vertical compact player pills */}
+      <div className="safe-left pointer-events-auto fixed top-12 flex max-h-[calc(100vh-3.5rem)] flex-col gap-1.5 overflow-y-auto">
+        {players.map((player) => {
+          const isTurn = player.id === activePlayer?.id && !player.is_bankrupt;
+          return (
+            <button
+              key={player.id}
+              type="button"
+              onClick={() => onFocusPlayerSpace(player.position)}
+              className={`hud-panel flex w-[132px] items-center gap-2 rounded-xl px-2 py-1.5 text-left transition hover:bg-white sm:w-[148px] ${
+                isTurn ? 'ring-2 ring-studio-emerald/70' : ''
+              } ${player.is_bankrupt ? 'opacity-45 grayscale' : ''}`}
+            >
+              <span
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white shadow-sm"
+                style={{ backgroundColor: player.color }}
+              >
+                <TokenIcon type={player.token_type} className="h-3 w-3" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate text-[11px] font-bold text-studio-ink">
+                    {player.name}
+                  </span>
+                  {player.in_jail && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-700" />}
+                  {isTurn && !player.in_jail && (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-studio-emerald" />
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-extrabold text-studio-emerald tabular-nums">
+                    {player.is_bankrupt ? 'Faliment' : formatMoney(player.balance)}
+                  </span>
+                  {player.bus_tickets > 0 && !player.is_bankrupt && (
+                    <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-studio-muted tabular-nums">
+                      <Bus className="h-2.5 w-2.5" />
+                      {player.bus_tickets}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
