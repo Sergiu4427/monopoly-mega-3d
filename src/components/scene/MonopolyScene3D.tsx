@@ -18,6 +18,7 @@ interface MonopolyScene3DProps {
   diceState: DiceState;
   selectedSpaceIndex: number | null;
   selectableSpaces: ReadonlySet<number> | null;
+  highlightTone?: 'triple' | 'auction' | 'bus';
   cameraCommand: CameraCommand | null;
   autoCamEnabled: boolean;
   onSelectSpace: (index: number) => void;
@@ -33,6 +34,7 @@ export function MonopolyScene3D({
   diceState,
   selectedSpaceIndex,
   selectableSpaces,
+  highlightTone = 'triple',
   cameraCommand,
   autoCamEnabled,
   onSelectSpace,
@@ -43,7 +45,8 @@ export function MonopolyScene3D({
   const activePlayer = players.find((p) => p.id === currentTurnPlayerId) ?? players[0] ?? null;
   const isOverviewAction =
     diceState.pendingAction?.type === 'choose_triple_destination' ||
-    diceState.pendingAction?.type === 'choose_auction_property';
+    diceState.pendingAction?.type === 'choose_auction_property' ||
+    diceState.pendingAction?.type === 'choose_bus_destination';
 
   return (
     <SceneErrorBoundary>
@@ -110,6 +113,7 @@ export function MonopolyScene3D({
           <Board3D
             selectedSpaceIndex={selectedSpaceIndex}
             selectableSpaces={selectableSpaces}
+            highlightTone={highlightTone}
             onSelectSpace={onSelectSpace}
           />
           <Buildings3D properties={properties} players={players} />

@@ -20,6 +20,9 @@ interface TurnActionDockProps {
   canAct: boolean;
   busy: boolean;
   onRollDice: () => void;
+  onUtilityRentRoll: () => void;
+  onStartUseBusTicket: () => void;
+  onCancelBusDestination: () => void;
   onJailPayFine: () => void;
   onJailUseCard: () => void;
   onBuyProperty: () => void;
@@ -37,6 +40,9 @@ export function TurnActionDock({
   canAct,
   busy,
   onRollDice,
+  onUtilityRentRoll,
+  onStartUseBusTicket,
+  onCancelBusDestination,
   onJailPayFine,
   onJailUseCard,
   onBuyProperty,
@@ -52,8 +58,6 @@ export function TurnActionDock({
   const action = game.dice_state.pendingAction ?? null;
 
   if (!activePlayer || game.status !== 'active') return null;
-
-  // Hide dock while live auction overlay is displayed
   if (snapshot.activeAuction) return null;
 
   const freeProperties = OWNABLE_PROPERTIES.filter((p) => {
@@ -83,7 +87,7 @@ export function TurnActionDock({
   return (
     <div
       id="turn-action-dock"
-      className="safe-bottom safe-right pointer-events-auto fixed max-w-[336px]"
+      className="safe-bottom safe-right pointer-events-auto fixed max-w-[348px]"
     >
       <div className="hud-panel flex flex-col gap-2 rounded-2xl px-3 py-2.5">
         <div className="flex items-center justify-between gap-3">
@@ -94,15 +98,15 @@ export function TurnActionDock({
             />
             <span className="text-xs font-extrabold text-studio-ink">{activePlayer.name}</span>
           </div>
-          <span className="text-[10px] font-bold uppercase tracking-wider text-studio-emerald">
+          <span className="whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-studio-emerald">
             {phase === 'awaiting_roll'
               ? activePlayer.in_jail
                 ? `Închisoare (${activePlayer.jail_turns}/3)`
                 : 'Aruncă'
               : phase === 'rolling'
-                ? 'Zaruri...'
+                ? 'Zaruri'
                 : phase === 'moving'
-                  ? 'Se mută...'
+                  ? 'Mutare'
                   : phase === 'action_required'
                     ? 'Acțiune'
                     : 'Gata'}
@@ -117,11 +121,25 @@ export function TurnActionDock({
               id="btn-roll-dice"
               disabled={busy}
               onClick={onRollDice}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-studio-emerald px-3.5 py-2 text-xs font-bold text-white transition hover:bg-studio-emeraldDark disabled:opacity-55"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-studio-emerald px-3 py-2 text-xs font-bold text-white transition hover:bg-studio-emeraldDark disabled:opacity-55"
             >
               <Dices className="h-4 w-4" />
               {activePlayer.in_jail ? 'Aruncă 2 zaruri' : 'Aruncă zarurile'}
             </button>
+
+            {!activePlayer.in_jail && activePlayer.bus_tickets > 0 && (
+              <button
+                type="button"
+                id="btn-use-bus-ticket"
+                disabled={busy}
+                onClick={onStartUseBusTicket}
+                className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-studio-emerald/35 bg-studio-sage/80 px-2.5 py-2 text-[11px] font-bold text-studio-emerald transition hover:bg-studio-sage disabled:opacity-55"
+                title="Folosește un Bilet de Autobuz în locul aruncării de zaruri"
+              >
+                <Bus className="h-3.5 w-3.5" />
+                Autobuz (×{activePlayer.bus_tickets})
+              </button>
+            )}
 
             {activePlayer.in_jail && (
               <>
@@ -151,6 +169,37 @@ export function TurnActionDock({
         )}
 
         {/* Phase: action_required */}
+        {phase === 'action_required' && action?.type === 'utility_rent_roll' && (
+          <button
+            type="button"
+            id="btn-roll-utility"
+            disabled={busy}
+            onClick={onUtilityRentRoll}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-55"
+          >
+            <Dices className="h-4 w-4" />
+            Aruncă zarurile pentru chiria Utilității
+          </button>
+        )}
+
+        {phase === 'action_required' && action?.type === 'choose_bus_destination' && (
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-studio-emerald/35 bg-studio-sage/75 px-2.5 py-1.5 text-[11px] font-bold text-studio-emerald">
+              <Bus className="h-4 w-4 shrink-0" />
+              Atinge un spațiu evidențiat pe latură (inclusiv colț)!
+            </div>
+            {action.fromStartOfTurn && (
+              <button
+                type="button"
+                onClick={onCancelBusDestination}
+                className="w-full rounded-lg border border-studio-border bg-white py-1 text-[10px] font-bold text-studio-muted hover:text-studio-ink"
+              >
+                Anulează și aruncă zarurile
+              </button>
+            )}
+          </div>
+        )}
+
         {phase === 'action_required' && action?.type === 'buy_or_auction' && (() => {
           const prop = PROPERTY_BY_KEY.get(action.propertyKey);
           const canAfford = activePlayer.balance >= action.price;

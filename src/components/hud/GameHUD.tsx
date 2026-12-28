@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
+  BookOpen,
+  Building2,
   Bus,
   Compass,
   Crosshair,
@@ -8,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   QrCode,
+  ScrollText,
   Video,
   VideoOff,
 } from 'lucide-react';
@@ -17,10 +21,15 @@ import { getBackendMode } from '../../services/gameRepository';
 import type { RoomSnapshot } from '../../types/game';
 import { TokenIcon } from '../icons/TokenIcons';
 
+export type HudDrawerKind = 'trade' | 'properties' | 'journal' | 'rules' | null;
+
 interface GameHUDProps {
   snapshot: RoomSnapshot;
   readOnly: boolean;
   autoCamEnabled: boolean;
+  activeDrawer: HudDrawerKind;
+  pendingTradesForMe: number;
+  onToggleDrawer: (drawer: Exclude<HudDrawerKind, null>) => void;
   onToggleAutoCam: () => void;
   onExitHome: () => void;
   onOverviewCamera: () => void;
@@ -42,6 +51,9 @@ export function GameHUD({
   snapshot,
   readOnly,
   autoCamEnabled,
+  activeDrawer,
+  pendingTradesForMe,
+  onToggleDrawer,
   onToggleAutoCam,
   onExitHome,
   onOverviewCamera,
@@ -112,9 +124,9 @@ export function GameHUD({
       </div>
 
       {/* Top-center mini dice summary & last event ticker */}
-      {(diceSummary || game.last_event?.message) && (
+      {(diceSummary || (game.last_event?.message && !activeDrawer)) && (
         <div className="safe-top pointer-events-none fixed left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
-          {diceSummary && (
+          {diceSummary && !activeDrawer && (
             <div
               id="dice-result-banner"
               className="hud-panel whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-extrabold text-studio-ink tabular-nums"
@@ -122,7 +134,7 @@ export function GameHUD({
               {diceSummary}
             </div>
           )}
-          {game.last_event?.message && !diceSummary && (
+          {game.last_event?.message && !diceSummary && !activeDrawer && (
             <div className="hud-panel hidden max-w-[300px] truncate rounded-full px-3 py-1 text-[10px] font-semibold text-studio-muted md:block">
               {game.last_event.message}
             </div>
@@ -137,10 +149,10 @@ export function GameHUD({
             type="button"
             id="btn-toggle-autocam"
             onClick={onToggleAutoCam}
-            className={`hud-panel inline-flex h-8 items-center gap-1 rounded-xl px-2 text-[10px] font-bold transition ${
+            className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-[10px] font-bold shadow-hud backdrop-blur-md transition ${
               autoCamEnabled
-                ? 'bg-studio-sage/90 text-studio-emerald'
-                : 'text-studio-muted hover:bg-white'
+                ? 'border-studio-emerald/30 bg-studio-sage/95 text-studio-emerald'
+                : 'hud-panel text-studio-muted hover:bg-white'
             }`}
             title="Urmărire automată a camerei"
           >
@@ -207,8 +219,8 @@ export function GameHUD({
         )}
       </div>
 
-      {/* Left vertical compact player pills */}
-      <div className="safe-left pointer-events-auto fixed top-12 flex max-h-[calc(100vh-3.5rem)] flex-col gap-1.5 overflow-y-auto">
+      {/* Left vertical compact player pills (trimmed above bottom-left bar) */}
+      <div className="safe-left pointer-events-auto fixed top-12 flex max-h-[calc(100vh-6.2rem)] flex-col gap-1.5 overflow-y-auto pr-0.5">
         {players.map((player) => {
           const isTurn = player.id === activePlayer?.id && !player.is_bankrupt;
           return (
@@ -216,7 +228,7 @@ export function GameHUD({
               key={player.id}
               type="button"
               onClick={() => onFocusPlayerSpace(player.position)}
-              className={`hud-panel flex w-[132px] items-center gap-2 rounded-xl px-2 py-1.5 text-left transition hover:bg-white sm:w-[148px] ${
+              className={`hud-panel flex w-[132px] items-center gap-2 rounded-xl px-2 py-1.5 text-left transition hover:bg-white sm:w-[146px] ${
                 isTurn ? 'ring-2 ring-studio-emerald/70' : ''
               } ${player.is_bankrupt ? 'opacity-45 grayscale' : ''}`}
             >
@@ -248,6 +260,44 @@ export function GameHUD({
                   )}
                 </div>
               </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Bottom-left compact 1-tap drawer bar (Schimburi, Proprietăți, Jurnal, Regulament) */}
+      <div className="safe-bottom safe-left pointer-events-auto fixed flex items-center gap-1">
+        {(
+          [
+            { id: 'trade', label: 'Schimburi', icon: ArrowLeftRight, badge: pendingTradesForMe },
+            { id: 'properties', label: 'Proprietăți', icon: Building2, badge: 0 },
+            { id: 'journal', label: 'Jurnal', icon: ScrollText, badge: 0 },
+            { id: 'rules', label: 'Regulament', icon: BookOpen, badge: 0 },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = activeDrawer === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              id={`btn-drawer-${item.id}`}
+              onClick={() => onToggleDrawer(item.id)}
+              className={`relative inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[10px] font-bold shadow-hud transition ${
+                active
+                  ? 'border-studio-emerald bg-studio-emerald text-white'
+                  : 'hud-panel text-studio-ink hover:bg-white'
+              }`}
+              title={item.label}
+              aria-label={item.label}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">{item.label}</span>
+              {item.badge > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] animate-pulse items-center justify-center rounded-full bg-[#CE2424] px-1 text-[9px] font-extrabold text-white">
+                  {item.badge}
+                </span>
+              )}
             </button>
           );
         })}

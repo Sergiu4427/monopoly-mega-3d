@@ -1,4 +1,9 @@
-import { drawCardFromDeck } from '../data/megaCards';
+import {
+  calculateRepairsBreakdown,
+  drawBusTicketCard,
+  drawCardFromDeck,
+  getBusTicketValidSpaces,
+} from '../data/megaCards';
 import {
   BOARD_SIZE,
   DEPOT_COST,
@@ -9,9 +14,11 @@ import {
   isOwnableSpace,
 } from '../data/megaRomaniaBoard';
 import type {
+  CardRevealPayload,
   DiceState,
   FloatingBadge,
   GameRecord,
+  MoveSource,
   MoveTrace,
   PlayerRecord,
   PropertyStateRecord,
@@ -68,7 +75,9 @@ function makeEventId(prefix: string): string {
   return `${prefix}_${Date.now()}_${localIdSeq}`;
 }
 
-function cloneSnapshot(snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>): TurnMutationResult {
+function cloneSnapshot(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+): TurnMutationResult {
   return {
     game: {
       ...snapshot.game,
@@ -117,6 +126,7 @@ function setLastEvent(
   playerId: string | null,
   spaceIndex: number | null,
   nowIso: string,
+  cardReveal: CardRevealPayload | null = null,
 ): void {
   game.last_event = {
     id: makeEventId('evt'),
@@ -124,8 +134,19 @@ function setLastEvent(
     message,
     playerId,
     spaceIndex,
+    cardReveal,
     createdAt: nowIso,
   };
+}
+
+function returnJailFreeCardToDeck(game: GameRecord): void {
+  const hasChance = game.chance_deck.includes('chance_16');
+  const hasComm = game.community_deck.includes('comm_07');
+  if (!hasChance) {
+    game.chance_deck.push('chance_16');
+  } else if (!hasComm) {
+    game.community_deck.push('comm_07');
+  }
 }
 
 export function rollMegaDice(inJail: boolean, rng: () => number = Math.random): MegaRollResult {
@@ -158,6 +179,7 @@ export function formatDiceSummary(diceState: DiceState): string {
     else parts.push(String(diceState.speedDie));
   }
   const base = parts.join(' + ');
+  if (diceState.rollPurpose === 'utility_rent') return `Chirie Utilitate: ${base}`;
   if (diceState.isTriple) return `${base} · Triplă!`;
   if (diceState.isDouble) return `${base} · Dublă!`;
   return base;
@@ -182,15 +204,36 @@ export function buildClockwisePath(
   return { path, to: current, passedStart };
 }
 
+export function buildBackwardPath(
+  from: number,
+  steps: number,
+): { path: number[]; to: number; passedStart: false } {
+  const normalizedFrom = ((from % BOARD_SIZE) + BOARD_SIZE) % BOARD_SIZE;
+  const path: number[] = [];
+  let current = normalizedFrom;
+  for (let i = 0; i < steps; i++) {
+    current = (current - 1 + BOARD_SIZE) % BOARD_SIZE;
+    path.push(current);
+  }
+  return { path, to: current, passedStart: false };
+}
+
 function buildClockwisePathToTarget(
   from: number,
   target: number,
 ): { path: number[]; to: number; passedStart: boolean } {
-  const steps = ((target - from) % BOARD_SIZE + BOARD_SIZE) % BOARD_SIZE;
-  if (steps === 0) {
-    return { path: [], to: from, passedStart: false };
-  }
+  const steps = (((target - from) % BOARD_SIZE) + BOARD_SIZE) % BOARD_SIZE;
+  if (steps === 0) return { path: [], to: from, passedStart: false };
   return buildClockwisePath(from, steps);
+}
+
+export function buildBackwardPathToTarget(
+  from: number,
+  target: number,
+): { path: number[]; to: number; passedStart: false } {
+  const steps = (((from - target) % BOARD_SIZE) + BOARD_SIZE) % BOARD_SIZE;
+  if (steps === 0) return { path: [], to: from, passedStart: false };
+  return buildBackwardPath(from, steps);
 }
 
 export function findNextUnownedProperty(
@@ -219,7 +262,12 @@ export function findNextOpponentRentProperty(
     const space = SPACE_BY_INDEX.get(idx);
     if (!space || !isOwnableSpace(space)) continue;
     const state = properties.find((p) => p.property_key === space.key);
-    if (state && state.owner_player_id && state.owner_player_id !== playerId && !state.is_mortgaged) {
+    if (
+      state &&
+      state.owner_player_id &&
+      state.owner_player_id !== playerId &&
+      !state.is_mortgaged
+    ) {
       return idx;
     }
   }
@@ -236,7 +284,12 @@ export function findHighestRentOpponentProperty(
 
   for (const prop of OWNABLE_PROPERTIES) {
     const state = properties.find((p) => p.property_key === prop.key);
-    if (!state || !state.owner_player_id || state.owner_player_id === playerId || state.is_mortgaged) {
+    if (
+      !state ||
+      !state.owner_player_id ||
+      state.owner_player_id === playerId ||
+      state.is_mortgaged
+    ) {
       continue;
     }
     const rent = calculateRent(prop.key, properties, diceSum);
@@ -273,7 +326,11 @@ export function getNextActivePlayerId(
   return active[(idx + 1) % active.length].id;
 }
 
-function awardStartSalary(result: TurnMutationResult, player: PlayerRecord, nowIso: string): void {
+function awardStartSalary(
+  result: TurnMutationResult,
+  player: PlayerRecord,
+  nowIso: string,
+): void {
   player.balance += PASS_START_BONUS;
   result.newTransactions.push({
     game_id: result.game.id,
@@ -283,7 +340,13 @@ function awardStartSalary(result: TurnMutationResult, player: PlayerRecord, nowI
     type: 'start_salary',
     description: `${player.name} a trecut prin START (+${formatMoney(PASS_START_BONUS)}).`,
   });
-  pushBadge(result.game.dice_state, player.id, `+${formatMoney(PASS_START_BONUS)} START`, 'positive', nowIso);
+  pushBadge(
+    result.game.dice_state,
+    player.id,
+    `+${formatMoney(PASS_START_BONUS)} START`,
+    'positive',
+    nowIso,
+  );
 }
 
 function sendPlayerToJailDirect(
@@ -300,6 +363,7 @@ function sendPlayerToJailDirect(
   result.game.dice_state.extraRollGranted = false;
   result.game.dice_state.pendingFollowUp = null;
   result.game.dice_state.pendingAction = null;
+  result.game.dice_state.moveSource = 'card';
   result.game.dice_state.moveTrace = {
     moveId: makeEventId('move'),
     playerId: player.id,
@@ -320,6 +384,7 @@ function applyMoveTrace(
   from: number,
   pathInfo: { path: number[]; to: number; passedStart: boolean },
   awardStart: boolean,
+  moveSource: MoveSource,
   nowIso: string,
 ): void {
   player.position = pathInfo.to;
@@ -336,8 +401,92 @@ function applyMoveTrace(
     passedStart: awardStart && pathInfo.passedStart,
   };
   result.game.dice_state.moveTrace = trace;
+  result.game.dice_state.moveSource = moveSource;
   result.game.dice_state.pendingAction = null;
   result.game.turn_phase = 'moving';
+}
+
+function drawAndGrantBusTicket(
+  result: TurnMutationResult,
+  player: PlayerRecord,
+  nowIso: string,
+): { reveal: CardRevealPayload | null; expiredOthers: boolean } {
+  const drawn = drawBusTicketCard(result.game.bus_tickets_deck);
+  if (!drawn) {
+    return { reveal: null, expiredOthers: false };
+  }
+  result.game.bus_tickets_deck = drawn.nextDeck;
+
+  if (drawn.ticket.expiresOthers) {
+    for (const p of result.players) {
+      p.bus_tickets = p.id === player.id ? 1 : 0;
+    }
+    pushBadge(result.game.dice_state, player.id, 'Bilet Expirare!', 'negative', nowIso);
+  } else {
+    player.bus_tickets += 1;
+    pushBadge(result.game.dice_state, player.id, '+1 Bilet Autobuz', 'positive', nowIso);
+  }
+
+  const reveal: CardRevealPayload = {
+    revealId: makeEventId('reveal'),
+    deck: 'bus',
+    cardId: drawn.ticket.id,
+    title: drawn.ticket.title,
+    text: drawn.ticket.subtitle,
+    drawnByPlayerId: player.id,
+    drawnByName: player.name,
+    drawnByColor: player.color,
+    expiresOthers: drawn.ticket.expiresOthers,
+    requiresAck: true,
+  };
+  return { reveal, expiredOthers: drawn.ticket.expiresOthers };
+}
+
+function openCardReveal(
+  result: TurnMutationResult,
+  player: PlayerRecord,
+  deck: 'chance' | 'community',
+  spaceIndex: number,
+  nowIso: string,
+): void {
+  const deckKey = deck === 'chance' ? 'chance_deck' : 'community_deck';
+  const { card, nextDeck } = drawCardFromDeck(result.game[deckKey], deck);
+  result.game[deckKey] = nextDeck;
+
+  const repairsBreakdown =
+    card.effect.kind === 'repairs'
+      ? calculateRepairsBreakdown(player.id, result.properties, card.effect.rates)
+      : undefined;
+
+  const reveal: CardRevealPayload = {
+    revealId: makeEventId('reveal'),
+    deck,
+    cardId: card.id,
+    title: card.title,
+    text: card.text,
+    drawnByPlayerId: player.id,
+    drawnByName: player.name,
+    drawnByColor: player.color,
+    repairsBreakdown,
+    requiresAck: true,
+  };
+
+  result.game.dice_state.pendingAction =
+    card.effect.kind === 'pay_or_chance'
+      ? { type: 'card_pay_or_chance', reveal, amount: card.effect.amount }
+      : { type: 'card_ack', reveal };
+  result.game.turn_phase = 'action_required';
+
+  const label = deck === 'chance' ? 'Șansă' : 'Cufărul Comunității';
+  setLastEvent(
+    result.game,
+    'card_drawn',
+    `${label}: ${player.name} a tras un cartonaș.`,
+    player.id,
+    spaceIndex,
+    nowIso,
+    reveal,
+  );
 }
 
 function checkWinnerState(result: TurnMutationResult, nowIso: string): boolean {
@@ -389,6 +538,8 @@ export function startRollPhase(
     pendingFollowUp: null,
     pendingAction: null,
     moveTrace: null,
+    moveSource: 'dice',
+    rollPurpose: 'turn',
     rolledAt: nowIso,
   };
   result.game.turn_phase = 'rolling';
@@ -398,6 +549,46 @@ export function startRollPhase(
     `${player.name} a aruncat ${formatDiceSummary(result.game.dice_state)}.`,
     player.id,
     player.position,
+    nowIso,
+  );
+  return result;
+}
+
+export function startUtilityRentRoll(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  roll: MegaRollResult,
+  rollId: string = makeEventId('roll_util'),
+  nowIso: string = new Date().toISOString(),
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const player = getActivePlayer(result);
+  const pending = result.game.dice_state.pendingAction;
+  if (!pending || pending.type !== 'utility_rent_roll') {
+    throw new Error('Nu este necesară aruncarea zarurilor pentru utilitate acum.');
+  }
+
+  result.game.dice_state = {
+    ...result.game.dice_state,
+    rollId,
+    die1: roll.die1,
+    die2: roll.die2,
+    speedDie: roll.speedDie,
+    inJailRoll: false,
+    isDouble: roll.isDouble,
+    isTriple: roll.isTriple,
+    numericSum: roll.numericSum,
+    rollPurpose: 'utility_rent',
+    // Keep utility target metadata in pendingAction during rolling
+    pendingAction: pending,
+    rolledAt: nowIso,
+  };
+  result.game.turn_phase = 'rolling';
+  setLastEvent(
+    result.game,
+    'utility_dice_rolled',
+    `${player.name} aruncă zarurile pentru chiria Utilității (${formatDiceSummary(result.game.dice_state)}).`,
+    player.id,
+    pending.spaceIndex,
     nowIso,
   );
   return result;
@@ -414,6 +605,34 @@ export function applyPostRollMovement(
 
   const player = getActivePlayer(result);
   const d = result.game.dice_state;
+
+  // Aruncare specială pentru calculul chiriei unei Utilități (după Bilet de Autobuz / Șansă / Cufăr)
+  if (d.rollPurpose === 'utility_rent' && d.pendingAction?.type === 'utility_rent_roll') {
+    const utilAction = d.pendingAction;
+    const sum = d.numericSum ?? (d.die1 ?? 0) + (d.die2 ?? 0);
+    const rent = calculateRent(utilAction.propertyKey, result.properties, sum);
+    const owner = result.players.find((p) => p.id === utilAction.ownerPlayerId);
+    const space = PROPERTY_BY_KEY.get(utilAction.propertyKey);
+    d.rollPurpose = 'turn';
+    d.pendingAction = {
+      type: 'pay_rent',
+      propertyKey: utilAction.propertyKey,
+      ownerPlayerId: utilAction.ownerPlayerId,
+      amount: rent,
+      spaceIndex: utilAction.spaceIndex,
+    };
+    result.game.turn_phase = 'action_required';
+    setLastEvent(
+      result.game,
+      'rent_due',
+      `Zaruri Utilitate (${sum}): ${player.name} datorează ${formatMoney(rent)} către ${owner?.name ?? 'proprietar'} (${space?.name}).`,
+      player.id,
+      utilAction.spaceIndex,
+      nowIso,
+    );
+    return result;
+  }
+
   const die1 = d.die1 ?? 1;
   const die2 = d.die2 ?? 1;
   const speedDie = d.speedDie ?? null;
@@ -430,7 +649,7 @@ export function applyPostRollMovement(
       d.pendingFollowUp = null;
       const steps = die1 + die2;
       const pathInfo = buildClockwisePath(player.position, steps);
-      applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+      applyMoveTrace(result, player, player.position, pathInfo, true, 'dice', nowIso);
       pushBadge(d, player.id, 'Dublă! Liber', 'positive', nowIso);
       setLastEvent(
         result.game,
@@ -445,7 +664,6 @@ export function applyPostRollMovement(
 
     const nextTurns = player.jail_turns + 1;
     if (nextTurns >= 3) {
-      // A 3-a încercare ratată: plătește obligatoriu M50 și mută
       if (player.balance >= JAIL_FINE_AMOUNT) {
         player.balance -= JAIL_FINE_AMOUNT;
         player.in_jail = false;
@@ -463,7 +681,7 @@ export function applyPostRollMovement(
         });
         pushBadge(d, player.id, `-M${JAIL_FINE_AMOUNT}`, 'negative', nowIso);
         const pathInfo = buildClockwisePath(player.position, die1 + die2);
-        applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+        applyMoveTrace(result, player, player.position, pathInfo, true, 'dice', nowIso);
         setLastEvent(
           result.game,
           'jail_mandatory_paid',
@@ -475,7 +693,6 @@ export function applyPostRollMovement(
         return result;
       }
 
-      // Solvency Guard pentru amenda obligatorie M50
       player.jail_turns = 3;
       result.game.turn_phase = 'action_required';
       d.pendingAction = {
@@ -521,7 +738,7 @@ export function applyPostRollMovement(
     return result;
   }
 
-  // Triplă (d1 === d2 === speedDie) → alege orice destinație pe tablă, apoi mai aruncă o dată
+  // Triplă (d1 === d2 === speedDie)
   if (isTriple) {
     player.doubles_streak += 1;
     d.extraRollGranted = true;
@@ -541,7 +758,6 @@ export function applyPostRollMovement(
     return result;
   }
 
-  // Normal sau Dublă
   if (isDouble) {
     player.doubles_streak += 1;
     d.extraRollGranted = true;
@@ -555,7 +771,7 @@ export function applyPostRollMovement(
 
   const steps = die1 + die2 + (typeof speedDie === 'number' ? speedDie : 0);
   const pathInfo = buildClockwisePath(player.position, steps);
-  applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+  applyMoveTrace(result, player, player.position, pathInfo, true, 'dice', nowIso);
   setLastEvent(
     result.game,
     'player_moved',
@@ -585,7 +801,7 @@ export function continueAfterAction(
         unownedIdx ?? findNextOpponentRentProperty(player.position, player.id, result.properties);
       if (targetIdx !== null && targetIdx !== player.position) {
         const pathInfo = buildClockwisePathToTarget(player.position, targetIdx);
-        applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+        applyMoveTrace(result, player, player.position, pathInfo, true, 'mr_monopoly', nowIso);
         pushBadge(d, player.id, 'Mr. Monopoly!', 'neutral', nowIso);
         setLastEvent(
           result.game,
@@ -603,21 +819,23 @@ export function continueAfterAction(
 
     if (d.pendingFollowUp === 'bus') {
       d.pendingFollowUp = null;
-      if (result.game.bus_tickets_deck.length > 0) {
-        result.game.bus_tickets_deck.shift();
-        player.bus_tickets += 1;
-        pushBadge(d, player.id, '+1 Bilet Autobuz', 'positive', nowIso);
-      }
+      const { reveal, expiredOthers } = drawAndGrantBusTicket(result, player, nowIso);
       const targetIdx = findNextChanceOrCommunity(player.position);
       const pathInfo = buildClockwisePathToTarget(player.position, targetIdx);
-      applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+      applyMoveTrace(result, player, player.position, pathInfo, true, 'card', nowIso);
+      const msg = expiredOthers
+        ? `${player.name} a tras biletul de expirare! Toate celelalte Bilete de Autobuz au expirat.`
+        : reveal
+          ? `Autobuz: ${player.name} a primit un Bilet de Autobuz și merge la ${SPACE_BY_INDEX.get(targetIdx)?.name}.`
+          : `Nu mai sunt Bilete de Autobuz în joc — ${player.name} merge la ${SPACE_BY_INDEX.get(targetIdx)?.name}.`;
       setLastEvent(
         result.game,
-        'bus_die_bonus',
-        `Autobuz: ${player.name} a primit un Bilet de Autobuz și merge la ${SPACE_BY_INDEX.get(targetIdx)?.name}.`,
+        expiredOthers ? 'bus_ticket_expired_others' : 'bus_die_bonus',
+        msg,
         player.id,
         targetIdx,
         nowIso,
+        reveal ? { ...reveal, requiresAck: false } : null,
       );
       return result;
     }
@@ -654,9 +872,9 @@ export function resolveCurrentSpace(
   const player = getActivePlayer(result);
   const d = result.game.dice_state;
   const trace = d.moveTrace;
+  const moveSource = d.moveSource ?? 'dice';
   d.moveTrace = null;
 
-  // Salt direct la Închisoare (3 duble / Du-te la Închisoare / carte) → încheie acțiunea
   if (player.in_jail && player.position === JAIL_SPACE_INDEX && trace?.directJump) {
     d.extraRollGranted = false;
     d.pendingFollowUp = null;
@@ -666,11 +884,8 @@ export function resolveCurrentSpace(
   }
 
   const space = SPACE_BY_INDEX.get(player.position);
-  if (!space) {
-    return continueAfterAction(result, nowIso);
-  }
+  if (!space) return continueAfterAction(result, nowIso);
 
-  // Proprietăți (Străzi, Aeroporturi, Utilități)
   if (isOwnableSpace(space)) {
     const propState = result.properties.find((p) => p.property_key === space.key);
     if (!propState || propState.owner_player_id === null) {
@@ -716,6 +931,26 @@ export function resolveCurrentSpace(
       return continueAfterAction(result, nowIso);
     }
 
+    // Regulă oficială Utilități: dacă ajungi prin Bilet de Autobuz / Șansă / Cufăr, arunci din nou zarurile!
+    if (space.kind === 'utility' && (moveSource === 'bus_ticket' || moveSource === 'card')) {
+      d.pendingAction = {
+        type: 'utility_rent_roll',
+        propertyKey: space.key,
+        ownerPlayerId: propState.owner_player_id,
+        spaceIndex: space.index,
+      };
+      result.game.turn_phase = 'action_required';
+      setLastEvent(
+        result.game,
+        'utility_rent_roll_required',
+        `${player.name}: aruncă zarurile pentru a calcula chiria la ${space.name}!`,
+        player.id,
+        space.index,
+        nowIso,
+      );
+      return result;
+    }
+
     const diceSumForRent = d.numericSum ?? (d.die1 ?? 0) + (d.die2 ?? 0);
     const rent = calculateRent(space.key, result.properties, diceSumForRent);
     if (rent > 0) {
@@ -741,7 +976,6 @@ export function resolveCurrentSpace(
     return continueAfterAction(result, nowIso);
   }
 
-  // Impozit pe venit (5 -> M200, 50 -> M100)
   if (space.kind === 'tax') {
     const amount = space.taxAmount ?? 0;
     d.pendingAction = {
@@ -762,7 +996,6 @@ export function resolveCurrentSpace(
     return result;
   }
 
-  // Du-te la Închisoare (39)
   if (space.kind === 'go_to_jail') {
     sendPlayerToJailDirect(
       result,
@@ -773,7 +1006,6 @@ export function resolveCurrentSpace(
     return result;
   }
 
-  // Parcare Gratuită (26)
   if (space.kind === 'free_parking') {
     if (result.game.free_parking_enabled && result.game.free_parking_pot > 0) {
       const pot = result.game.free_parking_pot;
@@ -809,7 +1041,6 @@ export function resolveCurrentSpace(
     return continueAfterAction(result, nowIso);
   }
 
-  // Licitație (14)
   if (space.kind === 'auction') {
     const hasUnowned = result.properties.some((p) => p.owner_player_id === null);
     if (hasUnowned) {
@@ -830,7 +1061,7 @@ export function resolveCurrentSpace(
     const highestIdx = findHighestRentOpponentProperty(player.id, result.properties, diceSum);
     if (highestIdx !== null && highestIdx !== player.position) {
       const pathInfo = buildClockwisePathToTarget(player.position, highestIdx);
-      applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+      applyMoveTrace(result, player, player.position, pathInfo, true, 'dice', nowIso);
       setLastEvent(
         result.game,
         'auction_space_full',
@@ -846,29 +1077,32 @@ export function resolveCurrentSpace(
 
   // Bilet de Autobuz (32)
   if (space.kind === 'bus_ticket') {
-    if (result.game.bus_tickets_deck.length > 0) {
-      result.game.bus_tickets_deck.shift();
-      player.bus_tickets += 1;
-      pushBadge(d, player.id, '+1 Bilet Autobuz', 'positive', nowIso);
-      setLastEvent(
-        result.game,
-        'bus_ticket_drawn',
-        `${player.name} a primit un Bilet de Autobuz.`,
-        player.id,
-        space.index,
-        nowIso,
-      );
-    } else {
+    const { reveal, expiredOthers } = drawAndGrantBusTicket(result, player, nowIso);
+    if (!reveal) {
       setLastEvent(
         result.game,
         'bus_ticket_empty',
-        `Teancul de Bilete de Autobuz este gol.`,
+        'Nu mai sunt Bilete de Autobuz în joc.',
         player.id,
         space.index,
         nowIso,
       );
+      return continueAfterAction(result, nowIso);
     }
-    return continueAfterAction(result, nowIso);
+    d.pendingAction = { type: 'bus_ticket_drawn_choice', reveal };
+    result.game.turn_phase = 'action_required';
+    setLastEvent(
+      result.game,
+      expiredOthers ? 'bus_ticket_expired_others' : 'bus_ticket_drawn',
+      expiredOthers
+        ? `${player.name} a tras biletul de expirare! Toate celelalte Bilete de Autobuz au expirat.`
+        : `${player.name} a tras un Bilet de Autobuz.`,
+      player.id,
+      space.index,
+      nowIso,
+      reveal,
+    );
+    return result;
   }
 
   // Cadou de ziua de naștere (47)
@@ -886,61 +1120,12 @@ export function resolveCurrentSpace(
     return result;
   }
 
-  // Șansă / Cufărul Comunității (provizoriu Faza 2)
+  // Șansă / Cufărul Comunității (toate cele 32 de cartonașe oficiale cu flip 3D!)
   if (space.kind === 'chance' || space.kind === 'community') {
-    const deckKey = space.kind === 'chance' ? 'chance_deck' : 'community_deck';
-    const { card, nextDeck } = drawCardFromDeck(result.game[deckKey], space.kind);
-    result.game[deckKey] = nextDeck;
-    const label = space.kind === 'chance' ? 'Șansă' : 'Cufărul Comunității';
-
-    if (card.effect.kind === 'collect') {
-      player.balance += card.effect.amount;
-      result.newTransactions.push({
-        game_id: result.game.id,
-        from_player_id: null,
-        to_player_id: player.id,
-        amount: card.effect.amount,
-        type: 'card_collect',
-        description: `${label}: ${card.title} (+${formatMoney(card.effect.amount)})`,
-      });
-      pushBadge(d, player.id, `+${formatMoney(card.effect.amount)}`, 'positive', nowIso);
-      setLastEvent(result.game, 'card_drawn', `${label} — ${card.text}`, player.id, space.index, nowIso);
-      return continueAfterAction(result, nowIso);
-    }
-
-    if (card.effect.kind === 'pay') {
-      d.pendingAction = {
-        type: 'card_payment',
-        amount: card.effect.amount,
-        description: `${label}: ${card.title}`,
-        toFreeParking: result.game.free_parking_enabled,
-      };
-      result.game.turn_phase = 'action_required';
-      setLastEvent(result.game, 'card_drawn', `${label} — ${card.text}`, player.id, space.index, nowIso);
-      return result;
-    }
-
-    if (card.effect.kind === 'jail_free_card') {
-      player.get_out_of_jail_cards += 1;
-      pushBadge(d, player.id, '+1 Card Ieșire', 'positive', nowIso);
-      setLastEvent(result.game, 'card_drawn', `${label} — ${card.text}`, player.id, space.index, nowIso);
-      return continueAfterAction(result, nowIso);
-    }
-
-    if (card.effect.kind === 'go_to_jail') {
-      sendPlayerToJailDirect(result, player, `${label}: ${card.text}`, nowIso);
-      return result;
-    }
-
-    if (card.effect.kind === 'move_to') {
-      const pathInfo = buildClockwisePathToTarget(player.position, card.effect.spaceIndex);
-      applyMoveTrace(result, player, player.position, pathInfo, card.effect.awardStart, nowIso);
-      setLastEvent(result.game, 'card_drawn', `${label} — ${card.text}`, player.id, card.effect.spaceIndex, nowIso);
-      return result;
-    }
+    openCardReveal(result, player, space.kind, space.index, nowIso);
+    return result;
   }
 
-  // START sau În vizită la Închisoare
   setLastEvent(
     result.game,
     'landed_neutral',
@@ -950,6 +1135,332 @@ export function resolveCurrentSpace(
     nowIso,
   );
   return continueAfterAction(result, nowIso);
+}
+
+export function applyCardAck(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  nowIso: string = new Date().toISOString(),
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const player = getActivePlayer(result);
+  const action = result.game.dice_state.pendingAction;
+  if (!action || action.type !== 'card_ack') {
+    throw new Error('Nu există un cartonaș activ de confirmat.');
+  }
+
+  const reveal = action.reveal;
+  const deck = reveal.deck === 'chance' ? 'chance' : 'community';
+  const { card } = drawCardFromDeck([reveal.cardId], deck);
+  const label = deck === 'chance' ? 'Șansă' : 'Cufărul Comunității';
+
+  if (card.effect.kind === 'receive_bank') {
+    player.balance += card.effect.amount;
+    result.newTransactions.push({
+      game_id: result.game.id,
+      from_player_id: null,
+      to_player_id: player.id,
+      amount: card.effect.amount,
+      type: 'card_collect',
+      description: `${label}: ${card.text.slice(0, 72)}`,
+    });
+    pushBadge(result.game.dice_state, player.id, `+${formatMoney(card.effect.amount)}`, 'positive', nowIso);
+    return continueAfterAction(result, nowIso);
+  }
+
+  if (card.effect.kind === 'pay_bank') {
+    if (player.balance < card.effect.amount) {
+      result.game.dice_state.pendingAction = {
+        type: 'card_payment',
+        amount: card.effect.amount,
+        description: `${label}: ${card.text.slice(0, 64)}`,
+        toFreeParking: result.game.free_parking_enabled,
+      };
+      result.game.turn_phase = 'action_required';
+      return result;
+    }
+    player.balance -= card.effect.amount;
+    if (result.game.free_parking_enabled) result.game.free_parking_pot += card.effect.amount;
+    result.newTransactions.push({
+      game_id: result.game.id,
+      from_player_id: player.id,
+      to_player_id: null,
+      amount: card.effect.amount,
+      type: 'card_pay',
+      description: `${label}: ${card.text.slice(0, 72)}`,
+    });
+    pushBadge(result.game.dice_state, player.id, `-${formatMoney(card.effect.amount)}`, 'negative', nowIso);
+    return continueAfterAction(result, nowIso);
+  }
+
+  if (card.effect.kind === 'repairs') {
+    const breakdown =
+      reveal.repairsBreakdown ?? calculateRepairsBreakdown(player.id, result.properties, card.effect.rates);
+    if (breakdown.total <= 0) {
+      pushBadge(result.game.dice_state, player.id, 'Reparații: M0', 'neutral', nowIso);
+      return continueAfterAction(result, nowIso);
+    }
+    if (player.balance < breakdown.total) {
+      result.game.dice_state.pendingAction = {
+        type: 'card_payment',
+        amount: breakdown.total,
+        description: `${label}: Evaluare clădiri (${formatMoney(breakdown.total)})`,
+        toFreeParking: result.game.free_parking_enabled,
+      };
+      result.game.turn_phase = 'action_required';
+      return result;
+    }
+    player.balance -= breakdown.total;
+    if (result.game.free_parking_enabled) result.game.free_parking_pot += breakdown.total;
+    result.newTransactions.push({
+      game_id: result.game.id,
+      from_player_id: player.id,
+      to_player_id: null,
+      amount: breakdown.total,
+      type: 'card_repairs',
+      description: `${label}: Reparații clădiri (-${formatMoney(breakdown.total)})`,
+    });
+    pushBadge(result.game.dice_state, player.id, `-${formatMoney(breakdown.total)}`, 'negative', nowIso);
+    return continueAfterAction(result, nowIso);
+  }
+
+  if (card.effect.kind === 'collect_from_each_player') {
+    let totalCollected = 0;
+    for (const other of result.players) {
+      if (other.id === player.id || other.is_bankrupt) continue;
+      if (other.balance < card.effect.amount) {
+        // Încercare automată de lichidare pentru a păstra soldul >= M0
+        const afterLiq = applyAutoLiquidate(result, other.id, card.effect.amount, nowIso);
+        result.players = afterLiq.players;
+        result.properties = afterLiq.properties;
+        result.newTransactions.push(...afterLiq.newTransactions);
+      }
+      const updatedOther = result.players.find((p) => p.id === other.id)!;
+      const paid = Math.min(updatedOther.balance, card.effect.amount);
+      if (paid > 0) {
+        updatedOther.balance -= paid;
+        totalCollected += paid;
+        result.newTransactions.push({
+          game_id: result.game.id,
+          from_player_id: updatedOther.id,
+          to_player_id: player.id,
+          amount: paid,
+          type: 'card_collect_players',
+          description: `${label}: ${updatedOther.name} → ${player.name} (${formatMoney(paid)})`,
+        });
+      }
+      if (paid < card.effect.amount) {
+        // Nu are suficient nici după lichidare → faliment către creditor
+        const afterBankrupt = applyBankruptcy(result, updatedOther.id, player.id, nowIso);
+        result.game = afterBankrupt.game;
+        result.players = afterBankrupt.players;
+        result.properties = afterBankrupt.properties;
+        result.newTransactions.push(...afterBankrupt.newTransactions);
+      }
+    }
+    const activeAfter = getActivePlayer(result);
+    activeAfter.balance += totalCollected;
+    pushBadge(result.game.dice_state, activeAfter.id, `+${formatMoney(totalCollected)}`, 'positive', nowIso);
+    return continueAfterAction(result, nowIso);
+  }
+
+  if (card.effect.kind === 'get_out_of_jail_card') {
+    player.get_out_of_jail_cards += 1;
+    pushBadge(result.game.dice_state, player.id, '+1 Ieșire Gratis', 'positive', nowIso);
+    return continueAfterAction(result, nowIso);
+  }
+
+  if (card.effect.kind === 'go_to_jail') {
+    sendPlayerToJailDirect(result, player, `${label}: ${card.text}`, nowIso);
+    return result;
+  }
+
+  if (card.effect.kind === 'move_to_forward') {
+    const pathInfo = buildClockwisePathToTarget(player.position, card.effect.spaceIndex);
+    applyMoveTrace(
+      result,
+      player,
+      player.position,
+      pathInfo,
+      card.effect.passStart,
+      'card',
+      nowIso,
+    );
+    return result;
+  }
+
+  if (card.effect.kind === 'move_to_backward') {
+    const pathInfo = buildBackwardPathToTarget(player.position, card.effect.spaceIndex);
+    applyMoveTrace(result, player, player.position, pathInfo, false, 'card', nowIso);
+    return result;
+  }
+
+  if (card.effect.kind === 'move_relative') {
+    const steps = Math.abs(card.effect.delta);
+    const pathInfo =
+      card.effect.delta < 0
+        ? buildBackwardPath(player.position, steps)
+        : buildClockwisePath(player.position, steps);
+    applyMoveTrace(result, player, player.position, pathInfo, false, 'card', nowIso);
+    return result;
+  }
+
+  return continueAfterAction(result, nowIso);
+}
+
+export function applyPayOrChanceChoice(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  choice: 'pay' | 'chance',
+  nowIso: string = new Date().toISOString(),
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const player = getActivePlayer(result);
+  const action = result.game.dice_state.pendingAction;
+  if (!action || action.type !== 'card_pay_or_chance') {
+    throw new Error('Acțiunea curentă nu permite alegerea Amendă / Șansă.');
+  }
+
+  if (choice === 'chance') {
+    openCardReveal(result, player, 'chance', player.position, nowIso);
+    return result;
+  }
+
+  if (player.balance < action.amount) {
+    result.game.dice_state.pendingAction = {
+      type: 'card_payment',
+      amount: action.amount,
+      description: 'Cufărul Comunității: Amendă parcare M10',
+      toFreeParking: result.game.free_parking_enabled,
+    };
+    return result;
+  }
+
+  player.balance -= action.amount;
+  if (result.game.free_parking_enabled) result.game.free_parking_pot += action.amount;
+  result.newTransactions.push({
+    game_id: result.game.id,
+    from_player_id: player.id,
+    to_player_id: null,
+    amount: action.amount,
+    type: 'card_pay',
+    description: `${player.name} a plătit amenda de parcare (M${action.amount}).`,
+  });
+  pushBadge(result.game.dice_state, player.id, `-M${action.amount}`, 'negative', nowIso);
+  return continueAfterAction(result, nowIso);
+}
+
+export function applyBusTicketDrawnChoice(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  choice: 'use_now' | 'keep',
+  nowIso: string = new Date().toISOString(),
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const player = getActivePlayer(result);
+  if (result.game.dice_state.pendingAction?.type !== 'bus_ticket_drawn_choice') {
+    throw new Error('Nu există un Bilet de Autobuz proaspăt extras.');
+  }
+
+  if (choice === 'use_now' && player.bus_tickets > 0) {
+    result.game.dice_state.pendingAction = {
+      type: 'choose_bus_destination',
+      fromStartOfTurn: false,
+    };
+    result.game.turn_phase = 'action_required';
+    setLastEvent(
+      result.game,
+      'bus_ticket_selecting',
+      `${player.name}: alege orice spațiu din această latură (inclusiv colțuri).`,
+      player.id,
+      player.position,
+      nowIso,
+    );
+    return result;
+  }
+
+  return continueAfterAction(result, nowIso);
+}
+
+export function applyStartUseBusTicket(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  nowIso: string = new Date().toISOString(),
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const player = getActivePlayer(result);
+  if (result.game.turn_phase !== 'awaiting_roll') {
+    throw new Error('Poți folosi un Bilet de Autobuz doar la începutul turei.');
+  }
+  if (player.in_jail) {
+    throw new Error('Nu poți folosi Biletul de Autobuz cât ești în Închisoare.');
+  }
+  if (player.bus_tickets <= 0) {
+    throw new Error('Nu deții niciun Bilet de Autobuz.');
+  }
+
+  result.game.turn_phase = 'action_required';
+  result.game.dice_state.pendingAction = {
+    type: 'choose_bus_destination',
+    fromStartOfTurn: true,
+  };
+  setLastEvent(
+    result.game,
+    'bus_ticket_selecting',
+    `${player.name}: alege destinația de pe latura curentă pentru Biletul de Autobuz.`,
+    player.id,
+    player.position,
+    nowIso,
+  );
+  return result;
+}
+
+export function applyCancelBusDestination(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const action = result.game.dice_state.pendingAction;
+  if (!action || action.type !== 'choose_bus_destination' || !action.fromStartOfTurn) {
+    return result;
+  }
+  result.game.dice_state.pendingAction = null;
+  result.game.turn_phase = 'awaiting_roll';
+  return result;
+}
+
+export function applyBusDestination(
+  snapshot: Pick<RoomSnapshot, 'game' | 'players' | 'properties'>,
+  targetSpaceIndex: number,
+  nowIso: string = new Date().toISOString(),
+): TurnMutationResult {
+  const result = cloneSnapshot(snapshot);
+  const player = getActivePlayer(result);
+  const action = result.game.dice_state.pendingAction;
+  if (!action || action.type !== 'choose_bus_destination') {
+    throw new Error('Nu ești în modul de alegere destinație pentru Biletul de Autobuz.');
+  }
+  if (player.bus_tickets <= 0) {
+    throw new Error('Nu mai ai niciun Bilet de Autobuz disponibil.');
+  }
+
+  const valid = getBusTicketValidSpaces(player.position);
+  if (!valid.includes(targetSpaceIndex)) {
+    throw new Error('Poți alege doar un spațiu înainte pe aceeași latură (inclusiv colțul de capăt).');
+  }
+
+  player.bus_tickets -= 1;
+  player.doubles_streak = 0;
+  result.game.dice_state.extraRollGranted = false;
+  result.game.dice_state.pendingFollowUp = null;
+
+  const pathInfo = buildClockwisePathToTarget(player.position, targetSpaceIndex);
+  applyMoveTrace(result, player, player.position, pathInfo, true, 'bus_ticket', nowIso);
+  pushBadge(result.game.dice_state, player.id, 'Bilet Autobuz', 'neutral', nowIso);
+  setLastEvent(
+    result.game,
+    'bus_ticket_used',
+    `${player.name} folosește un Bilet de Autobuz spre ${SPACE_BY_INDEX.get(targetSpaceIndex)?.name ?? targetSpaceIndex}.`,
+    player.id,
+    targetSpaceIndex,
+    nowIso,
+  );
+  return result;
 }
 
 export function applyTripleDestination(
@@ -968,7 +1479,7 @@ export function applyTripleDestination(
       ? { path: [normalizedTarget], to: normalizedTarget, passedStart: false }
       : buildClockwisePathToTarget(player.position, normalizedTarget);
 
-  applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+  applyMoveTrace(result, player, player.position, pathInfo, true, 'triple', nowIso);
   setLastEvent(
     result.game,
     'triple_chosen',
@@ -991,7 +1502,9 @@ export function applyBuyProperty(
     throw new Error('Nu există o proprietate disponibilă pentru cumpărare acum.');
   }
   if (player.balance < action.price) {
-    throw new Error('Sold insuficient pentru cumpărare. Folosește „Fă rost de bani” sau pornește licitația.');
+    throw new Error(
+      'Sold insuficient pentru cumpărare. Folosește „Fă rost de bani” sau pornește licitația.',
+    );
   }
 
   const propState = result.properties.find((p) => p.property_key === action.propertyKey);
@@ -1042,9 +1555,10 @@ export function applyPaymentAction(
     throw new Error('Acțiunea curentă nu este o plată.');
   }
 
-  // Solvency Guard: soldul nu poate coborî sub M0
   if (player.balance < action.amount) {
-    throw new Error(`Sold insuficient! Mai ai nevoie de ${formatMoney(action.amount - player.balance)}.`);
+    throw new Error(
+      `Sold insuficient! Mai ai nevoie de ${formatMoney(action.amount - player.balance)}.`,
+    );
   }
 
   player.balance -= action.amount;
@@ -1102,12 +1616,9 @@ export function applyPaymentAction(
     return continueAfterAction(result, nowIso);
   }
 
-  // jail_mandatory_fine
   player.in_jail = false;
   player.jail_turns = 0;
-  if (result.game.free_parking_enabled) {
-    result.game.free_parking_pot += action.amount;
-  }
+  if (result.game.free_parking_enabled) result.game.free_parking_pot += action.amount;
   result.newTransactions.push({
     game_id: result.game.id,
     from_player_id: player.id,
@@ -1117,7 +1628,7 @@ export function applyPaymentAction(
     description: `${player.name} a achitat amenda obligatorie M50.`,
   });
   const pathInfo = buildClockwisePath(player.position, action.pendingMoveSteps);
-  applyMoveTrace(result, player, player.position, pathInfo, true, nowIso);
+  applyMoveTrace(result, player, player.position, pathInfo, true, 'dice', nowIso);
   setLastEvent(
     result.game,
     'jail_mandatory_paid',
@@ -1154,26 +1665,32 @@ export function applyBirthdayChoice(
     setLastEvent(
       result.game,
       'birthday_cash',
-      `${player.name} a ales +${formatMoney(BIRTHDAY_CASH_GIFT)} de ziua de naștere.`,
+      choice === 'bus_ticket'
+        ? `Nu mai sunt Bilete de Autobuz în joc — ${player.name} primește +${formatMoney(BIRTHDAY_CASH_GIFT)}.`
+        : `${player.name} a ales +${formatMoney(BIRTHDAY_CASH_GIFT)} de ziua de naștere.`,
       player.id,
       player.position,
       nowIso,
     );
-  } else {
-    result.game.bus_tickets_deck.shift();
-    player.bus_tickets += 1;
-    pushBadge(result.game.dice_state, player.id, '+1 Bilet Autobuz', 'positive', nowIso);
-    setLastEvent(
-      result.game,
-      'birthday_ticket',
-      `${player.name} a ales +1 Bilet de Autobuz.`,
-      player.id,
-      player.position,
-      nowIso,
-    );
+    return continueAfterAction(result, nowIso);
   }
 
-  return continueAfterAction(result, nowIso);
+  const { reveal, expiredOthers } = drawAndGrantBusTicket(result, player, nowIso);
+  if (!reveal) return continueAfterAction(result, nowIso);
+  result.game.dice_state.pendingAction = { type: 'bus_ticket_drawn_choice', reveal };
+  result.game.turn_phase = 'action_required';
+  setLastEvent(
+    result.game,
+    expiredOthers ? 'bus_ticket_expired_others' : 'birthday_ticket',
+    expiredOthers
+      ? `${player.name} a tras biletul de expirare! Toate celelalte Bilete de Autobuz au expirat.`
+      : `${player.name} a ales un Bilet de Autobuz.`,
+    player.id,
+    player.position,
+    nowIso,
+    reveal,
+  );
+  return result;
 }
 
 export function applyPayJailFine(
@@ -1192,9 +1709,7 @@ export function applyPayJailFine(
   player.balance -= JAIL_FINE_AMOUNT;
   player.in_jail = false;
   player.jail_turns = 0;
-  if (result.game.free_parking_enabled) {
-    result.game.free_parking_pot += JAIL_FINE_AMOUNT;
-  }
+  if (result.game.free_parking_enabled) result.game.free_parking_pot += JAIL_FINE_AMOUNT;
   result.newTransactions.push({
     game_id: result.game.id,
     from_player_id: player.id,
@@ -1207,7 +1722,7 @@ export function applyPayJailFine(
   setLastEvent(
     result.game,
     'jail_paid',
-    `${player.name} a plătit M50 și a ieșit din Închisoare. Acum poate arunca cele 3 zaruri!`,
+    `${player.name} a plătit M50 și a ieșit din Închisoare.`,
     player.id,
     player.position,
     nowIso,
@@ -1231,11 +1746,12 @@ export function applyUseJailCard(
   player.get_out_of_jail_cards -= 1;
   player.in_jail = false;
   player.jail_turns = 0;
+  returnJailFreeCardToDeck(result.game);
   pushBadge(result.game.dice_state, player.id, 'Card folosit · Liber', 'positive', nowIso);
   setLastEvent(
     result.game,
     'jail_card_used',
-    `${player.name} a folosit un cartonaș Ieșire Gratis din Închisoare.`,
+    `${player.name} a folosit un cartonaș Ieșire Gratis din Închisoare (revine în teanc).`,
     player.id,
     player.position,
     nowIso,
@@ -1251,9 +1767,7 @@ export function applyEndTurn(
   if (checkWinnerState(result, nowIso)) return result;
 
   const current = result.players.find((p) => p.id === result.game.current_turn_player_id);
-  if (current) {
-    current.doubles_streak = 0;
-  }
+  if (current) current.doubles_streak = 0;
 
   const nextId = getNextActivePlayerId(result.players, result.game.current_turn_player_id);
   const nextPlayer = result.players.find((p) => p.id === nextId);
@@ -1473,6 +1987,10 @@ export function applyBankruptcy(
   if (creditor) {
     creditor.get_out_of_jail_cards += player.get_out_of_jail_cards;
     creditor.bus_tickets += player.bus_tickets;
+  } else {
+    for (let i = 0; i < player.get_out_of_jail_cards; i++) {
+      returnJailFreeCardToDeck(result.game);
+    }
   }
   player.get_out_of_jail_cards = 0;
   player.bus_tickets = 0;

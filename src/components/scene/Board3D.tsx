@@ -20,6 +20,7 @@ import {
 interface Board3DProps {
   selectedSpaceIndex: number | null;
   selectableSpaces: ReadonlySet<number> | null;
+  highlightTone?: 'triple' | 'auction' | 'bus';
   onSelectSpace: (index: number) => void;
 }
 
@@ -56,6 +57,7 @@ interface TileMeshProps {
   space: BoardSpace;
   isSelected: boolean;
   isSelectable: boolean;
+  highlightTone: 'triple' | 'auction' | 'bus';
   isHovered: boolean;
   onHover: (index: number | null) => void;
   onSelect: (index: number) => void;
@@ -66,6 +68,7 @@ function TileMesh({
   space,
   isSelected,
   isSelectable,
+  highlightTone,
   isHovered,
   onHover,
   onSelect,
@@ -81,6 +84,8 @@ function TileMesh({
     if (event.delta > 6) return;
     onSelect(space.index);
   };
+
+  const highlightColor = highlightTone === 'bus' ? '#1D5B3A' : '#D97706';
 
   return (
     <group position={[transform.x, BOARD_TOP_Y + 0.005, transform.z]} rotation={[0, transform.rotY, 0]}>
@@ -103,15 +108,29 @@ function TileMesh({
       </mesh>
 
       {isSelectable && (
-        <mesh position={[0, 0.007, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[transform.width - 0.04, transform.depth - 0.04]} />
-          <meshBasicMaterial
-            color="#D97706"
-            transparent
-            opacity={isHovered ? 0.34 : 0.16}
-            depthWrite={false}
-          />
-        </mesh>
+        <group>
+          <mesh position={[0, 0.007, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[transform.width - 0.04, transform.depth - 0.04]} />
+            <meshBasicMaterial
+              color={highlightColor}
+              transparent
+              opacity={isHovered ? 0.36 : highlightTone === 'bus' ? 0.2 : 0.16}
+              depthWrite={false}
+            />
+          </mesh>
+          {highlightTone === 'bus' && (
+            <mesh position={[0, 0.009, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+              <ringGeometry
+                args={[
+                  Math.min(transform.width, transform.depth) * 0.36,
+                  Math.min(transform.width, transform.depth) * 0.44,
+                  20,
+                ]}
+              />
+              <meshBasicMaterial color="#D97706" transparent opacity={0.85} depthWrite={false} />
+            </mesh>
+          )}
+        </group>
       )}
 
       {(isSelected || (isHovered && !isSelectable)) && (
@@ -132,6 +151,7 @@ function TileMesh({
 export function Board3D({
   selectedSpaceIndex,
   selectableSpaces,
+  highlightTone = 'triple',
   onSelectSpace,
 }: Board3DProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
@@ -208,6 +228,7 @@ export function Board3D({
           space={space}
           isSelected={selectedSpaceIndex === space.index}
           isSelectable={Boolean(selectableSpaces?.has(space.index))}
+          highlightTone={highlightTone}
           isHovered={hoveredIndex === space.index}
           onHover={setHoveredIndex}
           onSelect={onSelectSpace}

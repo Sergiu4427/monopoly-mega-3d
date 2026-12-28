@@ -83,6 +83,8 @@ export type TurnPhase =
 
 export type SpeedDieFace = 1 | 2 | 3 | 'mr_monopoly' | 'bus';
 
+export type MoveSource = 'dice' | 'bus_ticket' | 'card' | 'triple' | 'mr_monopoly';
+
 export interface MoveTrace {
   moveId: string;
   playerId: string;
@@ -101,6 +103,33 @@ export interface FloatingBadge {
   createdAt: string;
 }
 
+export interface RepairsBreakdown {
+  houses: number;
+  hotels: number;
+  skyscrapers: number;
+  depots: number;
+  houseRate: number;
+  hotelRate: number;
+  skyscraperRate: number;
+  depotRate: number;
+  total: number;
+}
+
+export interface CardRevealPayload {
+  revealId: string;
+  deck: 'chance' | 'community' | 'bus';
+  cardId: string;
+  title: string;
+  text: string;
+  subtitle?: string;
+  drawnByPlayerId: string;
+  drawnByName: string;
+  drawnByColor: string;
+  expiresOthers?: boolean;
+  repairsBreakdown?: RepairsBreakdown;
+  requiresAck: boolean;
+}
+
 export type PendingTurnAction =
   | { type: 'buy_or_auction'; propertyKey: string; price: number; spaceIndex: number }
   | {
@@ -116,7 +145,17 @@ export type PendingTurnAction =
   | { type: 'birthday_choice' }
   | { type: 'jail_mandatory_fine'; amount: number; pendingMoveSteps: number }
   | { type: 'card_payment'; amount: number; description: string; toFreeParking: boolean }
-  | { type: 'auction_active'; auctionId: string; propertyKey: string };
+  | { type: 'auction_active'; auctionId: string; propertyKey: string }
+  | { type: 'card_ack'; reveal: CardRevealPayload }
+  | { type: 'card_pay_or_chance'; reveal: CardRevealPayload; amount: number }
+  | { type: 'bus_ticket_drawn_choice'; reveal: CardRevealPayload }
+  | { type: 'choose_bus_destination'; fromStartOfTurn: boolean }
+  | {
+      type: 'utility_rent_roll';
+      propertyKey: string;
+      ownerPlayerId: string;
+      spaceIndex: number;
+    };
 
 export interface AuctionMeta {
   auctionId: string;
@@ -136,6 +175,8 @@ export interface DiceState {
   pendingFollowUp?: 'mr_monopoly' | 'bus' | null;
   pendingAction?: PendingTurnAction | null;
   moveTrace?: MoveTrace | null;
+  moveSource?: MoveSource;
+  rollPurpose?: 'turn' | 'utility_rent';
   badges?: FloatingBadge[];
   auctionMeta?: AuctionMeta | null;
   rolledAt?: string;
@@ -147,6 +188,7 @@ export interface GameEvent {
   message: string;
   playerId?: string | null;
   spaceIndex?: number | null;
+  cardReveal?: CardRevealPayload | null;
   createdAt: string;
 }
 
@@ -248,6 +290,7 @@ export interface RoomSnapshot {
   players: PlayerRecord[];
   properties: PropertyStateRecord[];
   transactions: TransactionRecord[];
+  trades: TradeRecord[];
   activeAuction: AuctionRecord | null;
 }
 

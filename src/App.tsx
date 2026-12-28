@@ -2,26 +2,39 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HomeScreen } from './components/home/HomeScreen';
 import { LobbyScreen } from './components/home/LobbyScreen';
 import { AuctionPanel } from './components/hud/AuctionPanel';
-import { GameHUD } from './components/hud/GameHUD';
+import { CardFlipModal } from './components/hud/CardFlipModal';
+import { GameHUD, type HudDrawerKind } from './components/hud/GameHUD';
+import { JournalDrawer } from './components/hud/JournalDrawer';
 import { PortraitGuardOverlay } from './components/hud/PortraitGuardOverlay';
+import { PropertiesDrawer } from './components/hud/PropertiesDrawer';
 import { QrInviteModal } from './components/hud/QrInviteModal';
+import { RulesDrawer } from './components/hud/RulesDrawer';
 import { SolvencyDrawer } from './components/hud/SolvencyDrawer';
 import { TitleDeedDrawer } from './components/hud/TitleDeedDrawer';
+import { TradeDrawer } from './components/hud/TradeDrawer';
 import { TurnActionDock } from './components/hud/TurnActionDock';
 import { VictoryOverlay } from './components/hud/VictoryOverlay';
 import type { CameraCommand } from './components/scene/CameraRig';
 import { MonopolyScene3D } from './components/scene/MonopolyScene3D';
+import { getBusTicketValidSpaces } from './data/megaCards';
 import { BOARD_SPACES, OWNABLE_PROPERTIES } from './data/megaRomaniaBoard';
 import type { PropertyManageAction } from './engine/turnEngine';
 import {
+  acceptLiveTrade,
+  cancelLiveTrade,
   completeMoveAnimation,
   completeRollAnimation,
+  createLiveTrade,
   extendLiveAuction30s,
   finalizeLiveAuction,
   passLiveAuction,
   performAutoLiquidate,
   performBirthdayChoice,
+  performBusDestination,
+  performBusTicketDrawnChoice,
   performBuyProperty,
+  performCancelBusDestination,
+  performCardAck,
   performChooseAuctionProperty,
   performChooseTripleDestination,
   performDeclareBankruptcy,
@@ -29,10 +42,14 @@ import {
   performEndTurn,
   performJailPayFine,
   performJailUseCard,
+  performPayOrChance,
   performPayPending,
   performPropertyManage,
   performRollDice,
+  performStartUseBusTicket,
+  performUtilityRentRoll,
   placeLiveBid,
+  rejectLiveTrade,
 } from './services/gameActions';
 import {
   getBackendMode,
@@ -42,7 +59,7 @@ import {
   subscribeToRoom,
 } from './services/gameRepository';
 import { getActiveSession, getClientToken, saveActiveSession } from './services/storage';
-import type { RoomSnapshot } from './types/game';
+import type { CardRevealPayload, RoomSnapshot } from './types/game';
 
 interface SolvencyState {
   playerId: string;
@@ -58,11 +75,13 @@ export function App() {
   const [booting, setBooting] = useState(true);
 
   const [selectedSpaceIndex, setSelectedSpaceIndex] = useState<number | null>(null);
+  const [activeDrawer, setActiveDrawer] = useState<HudDrawerKind>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [autoCamEnabled, setAutoCamEnabled] = useState(true);
   const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
   const [solvencyState, setSolvencyState] = useState<SolvencyState | null>(null);
   const [victoryDismissed, setVictoryDismissed] = useState(false);
+  const [dismissedRevealId, setDismissedRevealId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
 
@@ -76,7 +95,6 @@ export function App() {
     window.setTimeout(() => setToastError((cur) => (cur === msg ? null : cur)), 3800);
   }, []);
 
-  // Boot: inspect ?room=XXXX first, then fallback to saved active session
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
@@ -123,9 +141,7 @@ export function App() {
   const activeGameId = snapshot?.game.id ?? null;
   useEffect(() => {
     if (!activeGameId) return;
-    return subscribeToRoom(activeGameId, (updated) => {
-      setSnapshot(updated);
-    });
+    return subscribeToRoom(activeGameId, (updated) => setSnapshot(updated));
   }, [activeGameId]);
 
   const activePlayer = useMemo(() => {
@@ -150,7 +166,7 @@ export function App() {
     return Boolean(localPlayer && activePlayer && localPlayer.id === activePlayer.id);
   }, [snapshot, readOnly, isDemo, localPlayer, activePlayer]);
 
-  // Safety timeout fallback in case tab is backgrounded during roll/move animation
+  // Safety timeouts for rolling/moving animations
   useEffect(() => {
     if (!snapshot || !canActAsTurnPlayer) return;
     if (snapshot.game.turn_phase === 'rolling' && snapshot.game.dice_state.rollId) {
@@ -196,8 +212,10 @@ export function App() {
     setSnapshot(nextSnapshot);
     setReadOnly(nextReadOnly);
     setSelectedSpaceIndex(null);
+    setActiveDrawer(null);
     setSolvencyState(null);
     setVictoryDismissed(false);
+    setDismissedRevealId(null);
     saveActiveSession({
       gameId: nextSnapshot.game.id,
       roomCode: nextSnapshot.game.room_code,
@@ -218,9 +236,11 @@ export function App() {
     setSnapshot(null);
     setReadOnly(false);
     setSelectedSpaceIndex(null);
+    setActiveDrawer(null);
     setSolvencyState(null);
     setQrOpen(false);
     setVictoryDismissed(false);
+    setDismissedRevealId(null);
     saveActiveSession(null);
     if (window.location.search.includes('room=')) {
       window.history.replaceState({}, '', window.location.pathname);
@@ -237,13 +257,16 @@ export function App() {
     setCameraCommand({ id: cmdCounter.current, mode: 'focus_space', spaceIndex });
   }, []);
 
-  const selectableSpaces = useMemo<ReadonlySet<number> | null>(() => {
+  const highlightConfig = useMemo<{
+    spaces: ReadonlySet<number> | null;
+    tone: 'triple' | 'auction' | 'bus';
+  }>(() => {
     if (!snapshot || !canActAsTurnPlayer || snapshot.game.turn_phase !== 'action_required') {
-      return null;
+      return { spaces: null, tone: 'triple' };
     }
     const action = snapshot.game.dice_state.pendingAction;
     if (action?.type === 'choose_triple_destination') {
-      return new Set(BOARD_SPACES.map((s) => s.index));
+      return { spaces: new Set(BOARD_SPACES.map((s) => s.index)), tone: 'triple' };
     }
     if (action?.type === 'choose_auction_property') {
       const set = new Set<number>();
@@ -251,10 +274,13 @@ export function App() {
         const st = snapshot.properties.find((p) => p.property_key === prop.key);
         if (!st || st.owner_player_id === null) set.add(prop.index);
       }
-      return set;
+      return { spaces: set, tone: 'auction' };
     }
-    return null;
-  }, [snapshot, canActAsTurnPlayer]);
+    if (action?.type === 'choose_bus_destination' && activePlayer) {
+      return { spaces: new Set(getBusTicketValidSpaces(activePlayer.position)), tone: 'bus' };
+    }
+    return { spaces: null, tone: 'triple' };
+  }, [snapshot, canActAsTurnPlayer, activePlayer]);
 
   const handleSelectSpace = useCallback(
     (spaceIndex: number) => {
@@ -263,6 +289,10 @@ export function App() {
         const action = cur.game.dice_state.pendingAction;
         if (action?.type === 'choose_triple_destination') {
           void runAction((s) => performChooseTripleDestination(s, spaceIndex));
+          return;
+        }
+        if (action?.type === 'choose_bus_destination') {
+          void runAction((s) => performBusDestination(s, spaceIndex));
           return;
         }
         if (action?.type === 'choose_auction_property') {
@@ -276,6 +306,7 @@ export function App() {
           }
         }
       }
+      setActiveDrawer(null);
       setSelectedSpaceIndex(spaceIndex);
     },
     [canActAsTurnPlayer, runAction],
@@ -284,9 +315,7 @@ export function App() {
   const handleRollComplete = useCallback(
     (rollId: string) => {
       const cur = snapshotRef.current;
-      if (!cur || cur.game.turn_phase !== 'rolling') return;
-      // Only active player (or Demo mode) writes the state transition
-      if (!canActAsTurnPlayer) return;
+      if (!cur || cur.game.turn_phase !== 'rolling' || !canActAsTurnPlayer) return;
       void completeRollAnimation(cur, rollId).then((res) => res && setSnapshot(res));
     },
     [canActAsTurnPlayer],
@@ -295,8 +324,7 @@ export function App() {
   const handleMoveComplete = useCallback(
     (moveId: string) => {
       const cur = snapshotRef.current;
-      if (!cur || cur.game.turn_phase !== 'moving') return;
-      if (!canActAsTurnPlayer) return;
+      if (!cur || cur.game.turn_phase !== 'moving' || !canActAsTurnPlayer) return;
       void completeMoveAnimation(cur, moveId).then((res) => res && setSnapshot(res));
     },
     [canActAsTurnPlayer],
@@ -308,6 +336,30 @@ export function App() {
     },
     [runAction],
   );
+
+  const activeCardReveal = useMemo<CardRevealPayload | null>(() => {
+    if (!snapshot) return null;
+    const action = snapshot.game.dice_state.pendingAction;
+    if (
+      action?.type === 'card_ack' ||
+      action?.type === 'card_pay_or_chance' ||
+      action?.type === 'bus_ticket_drawn_choice'
+    ) {
+      return action.reveal;
+    }
+    const passive = snapshot.game.last_event?.cardReveal ?? null;
+    if (passive && !passive.requiresAck && passive.revealId !== dismissedRevealId) {
+      return passive;
+    }
+    return null;
+  }, [snapshot, dismissedRevealId]);
+
+  const pendingTradesForMe = useMemo(() => {
+    if (!snapshot) return 0;
+    const pending = snapshot.trades.filter((t) => t.status === 'pending');
+    if (isDemo) return pending.length;
+    return pending.filter((t) => t.to_player_id === localPlayer?.id).length;
+  }, [snapshot, isDemo, localPlayer]);
 
   if (booting) {
     return (
@@ -321,6 +373,8 @@ export function App() {
       </div>
     );
   }
+
+  const actorForManagement = isDemo ? activePlayer?.id ?? null : localPlayer?.id ?? null;
 
   return (
     <main className="relative h-full w-full overflow-hidden">
@@ -345,7 +399,8 @@ export function App() {
             turnPhase={snapshot.game.turn_phase}
             diceState={snapshot.game.dice_state}
             selectedSpaceIndex={selectedSpaceIndex}
-            selectableSpaces={selectableSpaces}
+            selectableSpaces={highlightConfig.spaces}
+            highlightTone={highlightConfig.tone}
             cameraCommand={cameraCommand}
             autoCamEnabled={autoCamEnabled}
             onSelectSpace={handleSelectSpace}
@@ -357,6 +412,12 @@ export function App() {
             snapshot={snapshot}
             readOnly={readOnly}
             autoCamEnabled={autoCamEnabled}
+            activeDrawer={activeDrawer}
+            pendingTradesForMe={pendingTradesForMe}
+            onToggleDrawer={(kind) => {
+              setSelectedSpaceIndex(null);
+              setActiveDrawer((cur) => (cur === kind ? null : kind));
+            }}
             onToggleAutoCam={() => setAutoCamEnabled((v) => !v)}
             onExitHome={handleExitHome}
             onOverviewCamera={triggerOverview}
@@ -370,6 +431,9 @@ export function App() {
             canAct={canActAsTurnPlayer}
             busy={busy}
             onRollDice={() => void runAction(performRollDice)}
+            onUtilityRentRoll={() => void runAction(performUtilityRentRoll)}
+            onStartUseBusTicket={() => void runAction(performStartUseBusTicket)}
+            onCancelBusDestination={() => void runAction(performCancelBusDestination)}
             onJailPayFine={() => void runAction(performJailPayFine)}
             onJailUseCard={() => void runAction(performJailUseCard)}
             onBuyProperty={() => void runAction(performBuyProperty)}
@@ -381,6 +445,7 @@ export function App() {
             onOpenSolvency={(amount, creditorId, ctx) => {
               if (!activePlayer) return;
               setSelectedSpaceIndex(null);
+              setActiveDrawer(null);
               setSolvencyState({
                 playerId: activePlayer.id,
                 requiredAmount: amount,
@@ -418,6 +483,7 @@ export function App() {
               }}
               onOpenManualSolvency={(pid, target) => {
                 setSelectedSpaceIndex(null);
+                setActiveDrawer(null);
                 setSolvencyState({
                   playerId: pid,
                   requiredAmount: target,
@@ -432,19 +498,65 @@ export function App() {
             />
           )}
 
-          {!solvencyState && (
+          {!solvencyState && !activeDrawer && (
             <TitleDeedDrawer
               spaceIndex={selectedSpaceIndex}
               properties={snapshot.properties}
               players={snapshot.players}
-              actorPlayerId={
-                isDemo ? activePlayer?.id ?? null : localPlayer?.id ?? null
-              }
+              actorPlayerId={actorForManagement}
               busy={busy}
               onManageProperty={readOnly ? undefined : handlePropertyManage}
               onClose={() => setSelectedSpaceIndex(null)}
             />
           )}
+
+          <TradeDrawer
+            open={activeDrawer === 'trade' && !solvencyState}
+            snapshot={snapshot}
+            localPlayerId={localPlayer?.id ?? null}
+            onCreateTrade={async (input) => {
+              const updated = await createLiveTrade(snapshot.game.id, input);
+              if (updated) setSnapshot(updated);
+            }}
+            onAcceptTrade={async (tradeId) => {
+              const updated = await acceptLiveTrade(snapshot.game.id, tradeId);
+              if (updated) setSnapshot(updated);
+            }}
+            onRejectTrade={async (tradeId) => {
+              const updated = await rejectLiveTrade(snapshot.game.id, tradeId);
+              if (updated) setSnapshot(updated);
+            }}
+            onCancelTrade={async (tradeId) => {
+              const updated = await cancelLiveTrade(snapshot.game.id, tradeId);
+              if (updated) setSnapshot(updated);
+            }}
+            onClose={() => setActiveDrawer(null)}
+          />
+
+          <PropertiesDrawer
+            open={activeDrawer === 'properties' && !solvencyState}
+            snapshot={snapshot}
+            actorPlayerId={actorForManagement}
+            busy={busy}
+            onManageProperty={handlePropertyManage}
+            onFocusSpace={(idx) => {
+              triggerFocusSpace(idx);
+              setSelectedSpaceIndex(idx);
+              setActiveDrawer(null);
+            }}
+            onClose={() => setActiveDrawer(null)}
+          />
+
+          <JournalDrawer
+            open={activeDrawer === 'journal' && !solvencyState}
+            snapshot={snapshot}
+            onClose={() => setActiveDrawer(null)}
+          />
+
+          <RulesDrawer
+            open={activeDrawer === 'rules' && !solvencyState}
+            onClose={() => setActiveDrawer(null)}
+          />
 
           {solvencyState && (
             <SolvencyDrawer
@@ -456,9 +568,7 @@ export function App() {
               context={solvencyState.context}
               busy={busy}
               onManageProperty={async (key, action) => {
-                await runAction((s) =>
-                  performPropertyManage(s, solvencyState.playerId, key, action),
-                );
+                await runAction((s) => performPropertyManage(s, solvencyState.playerId, key, action));
               }}
               onAutoLiquidate={async () => {
                 await runAction((s) =>
@@ -468,11 +578,8 @@ export function App() {
               onPayNow={async () => {
                 const ctx = solvencyState.context;
                 setSolvencyState(null);
-                if (ctx === 'payment') {
-                  await runAction(performPayPending);
-                } else if (ctx === 'buy') {
-                  await runAction(performBuyProperty);
-                }
+                if (ctx === 'payment') await runAction(performPayPending);
+                else if (ctx === 'buy') await runAction(performBuyProperty);
               }}
               onDeclareBankruptcy={async () => {
                 const { playerId, creditorPlayerId } = solvencyState;
@@ -482,6 +589,21 @@ export function App() {
               onClose={() => setSolvencyState(null)}
             />
           )}
+
+          <CardFlipModal
+            reveal={activeCardReveal}
+            pendingAction={snapshot.game.dice_state.pendingAction ?? null}
+            canAct={canActAsTurnPlayer}
+            busy={busy}
+            onAck={() => void runAction(performCardAck)}
+            onPayOrChance={(choice) => void runAction((s) => performPayOrChance(s, choice))}
+            onBusTicketChoice={(choice) =>
+              void runAction((s) => performBusTicketDrawnChoice(s, choice))
+            }
+            onDismissPassive={() => {
+              if (activeCardReveal) setDismissedRevealId(activeCardReveal.revealId);
+            }}
+          />
 
           <QrInviteModal
             open={qrOpen}
@@ -497,7 +619,7 @@ export function App() {
           />
 
           {toastError && (
-            <div className="safe-bottom safe-left pointer-events-none fixed z-50 max-w-xs rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 shadow-hud">
+            <div className="safe-bottom safe-left pointer-events-none fixed z-50 mb-10 max-w-xs rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 shadow-hud">
               {toastError}
             </div>
           )}

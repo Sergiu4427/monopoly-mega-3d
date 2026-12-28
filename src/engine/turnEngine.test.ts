@@ -6,6 +6,7 @@ import {
   JAIL_SPACE_INDEX,
   applyAutoLiquidate,
   applyBankruptcy,
+  applyCardAck,
   applyPaymentAction,
   applyPostRollMovement,
   applyTripleDestination,
@@ -65,9 +66,9 @@ function makeSnapshot(options?: {
     current_turn_player_id: basePlayers[0].id,
     turn_phase: 'awaiting_roll',
     dice_state: {},
-    chance_deck: ['chance_02'],
-    community_deck: ['community_03'],
-    bus_tickets_deck: ['bus_01', 'bus_02'],
+    chance_deck: ['chance_03'],
+    community_deck: ['comm_12'],
+    bus_tickets_deck: ['bus_04', 'bus_05'],
     last_event: null,
     winner_player_id: null,
     created_at: '2026-12-28T00:00:00.000Z',
@@ -75,7 +76,7 @@ function makeSnapshot(options?: {
     ...(options?.gameOverrides ?? {}),
   };
 
-  return { game, players: basePlayers, properties, transactions: [], activeAuction: null };
+  return { game, players: basePlayers, properties, transactions: [], trades: [], activeAuction: null };
 }
 
 describe('turnEngine — zaruri, duble, triple și 3 duble → Închisoare', () => {
@@ -168,8 +169,10 @@ describe('turnEngine — Mr. Monopoly, Autobuz & Utilități', () => {
     expect(moved.players[0].position).toBe(2); // Cufărul Comunității
     expect(moved.game.dice_state.pendingFollowUp).toBe('mr_monopoly');
 
-    const resolved = resolveCurrentSpace(moved);
-    // Cufărul Comunității (+M100) -> continueAfterAction -> Mr. Monopoly sare la următoarea liberă (index 4: Calea Republicii)
+    const revealed = resolveCurrentSpace(moved);
+    expect(revealed.game.dice_state.pendingAction?.type).toBe('card_ack');
+    const resolved = applyCardAck(revealed);
+    // comm_12 (+M100) -> continueAfterAction -> Mr. Monopoly sare la următoarea liberă (index 4: Calea Republicii)
     expect(resolved.players[0].position).toBe(4);
     expect(resolved.game.turn_phase).toBe('moving');
     const resolvedSecond = resolveCurrentSpace(resolved);

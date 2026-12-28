@@ -433,3 +433,34 @@ export function checkSolvency(
     maxPossibleCash,
   };
 }
+
+export function isPropertyTradable(
+  propertyKey: string,
+  ownerPlayerId: string,
+  propertiesState: readonly PropertyStateRecord[],
+): { allowed: boolean; reason?: string } {
+  const space = PROPERTY_BY_KEY.get(propertyKey);
+  if (!space) {
+    return { allowed: false, reason: 'Proprietate necunoscută.' };
+  }
+  const state = findPropertyState(propertyKey, propertiesState);
+  if (!state || state.owner_player_id !== ownerPlayerId) {
+    return { allowed: false, reason: 'Nu deții această proprietate.' };
+  }
+  if (space.kind === 'airport' && state.has_depot) {
+    return { allowed: false, reason: 'Vinde depozitul înainte de schimb.' };
+  }
+  if (space.kind === 'street' && space.colorGroup) {
+    const hasBuildingsInGroup = PROPERTIES_BY_GROUP[space.colorGroup].some((p) => {
+      const s = findPropertyState(p.key, propertiesState);
+      return s?.owner_player_id === ownerPlayerId && s.houses > 0;
+    });
+    if (hasBuildingsInGroup) {
+      return {
+        allowed: false,
+        reason: 'Nu poți schimba străzi dintr-un grup care are clădiri.',
+      };
+    }
+  }
+  return { allowed: true };
+}

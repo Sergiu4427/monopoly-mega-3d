@@ -1,15 +1,17 @@
 import {
+  createShuffledBusDeck,
+  createShuffledChanceDeck,
+  createShuffledCommunityDeck,
+} from '../data/megaCards';
+import {
   OWNABLE_PROPERTIES,
   PLAYER_COLORS,
   PLAYER_TOKENS,
   PROPERTY_BY_KEY,
   STARTING_MONEY,
 } from '../data/megaRomaniaBoard';
-import {
-  continueAfterAction,
-  type TurnMutationResult,
-} from '../engine/turnEngine';
-import { formatMoney } from '../engine/megaRules';
+import { formatMoney, isPropertyTradable } from '../engine/megaRules';
+import { continueAfterAction, type TurnMutationResult } from '../engine/turnEngine';
 import type {
   AuctionRecord,
   GameRecord,
@@ -18,6 +20,7 @@ import type {
   PropertyStateRecord,
   RoomSnapshot,
   TokenType,
+  TradeRecord,
   TransactionRecord,
   TurnPhase,
 } from '../types/game';
@@ -42,6 +45,7 @@ interface DemoDatabase {
   players: PlayerRecord[];
   properties: PropertyStateRecord[];
   transactions: TransactionRecord[];
+  trades: TradeRecord[];
   auctions: AuctionRecord[];
 }
 
@@ -58,6 +62,17 @@ export interface JoinRoomInput {
   playerName: string;
   color: string;
   tokenType: TokenType;
+}
+
+export interface CreateTradeInput {
+  fromPlayerId: string;
+  toPlayerId: string;
+  offerCash: number;
+  requestCash: number;
+  offerProperties: string[];
+  requestProperties: string[];
+  offerJailCards: number;
+  requestJailCards: number;
 }
 
 export function isDemoQueryForced(): boolean {
@@ -96,6 +111,7 @@ function readDemoDb(): DemoDatabase {
     players: Array.isArray(db.players) ? db.players : [],
     properties: Array.isArray(db.properties) ? db.properties : [],
     transactions: Array.isArray(db.transactions) ? db.transactions : [],
+    trades: Array.isArray(db.trades) ? db.trades : [],
     auctions: Array.isArray(db.auctions) ? db.auctions : [],
   };
 }
@@ -114,9 +130,7 @@ function emitDemoSync(gameId: string): void {
 
 function writeDemoDb(db: DemoDatabase, notifyGameId?: string): void {
   writeRawJson(STORAGE_KEYS.demoDb, db);
-  if (notifyGameId) {
-    emitDemoSync(notifyGameId);
-  }
+  if (notifyGameId) emitDemoSync(notifyGameId);
 }
 
 function buildInitialProperties(gameId: string, nowIso: string): PropertyStateRecord[] {
@@ -130,38 +144,6 @@ function buildInitialProperties(gameId: string, nowIso: string): PropertyStateRe
     is_mortgaged: false,
     updated_at: nowIso,
   }));
-}
-
-function buildInitialChanceDeck(): string[] {
-  return [
-    'chance_01',
-    'chance_02',
-    'chance_03',
-    'chance_04',
-    'chance_05',
-    'chance_06',
-    'chance_07',
-    'chance_08',
-    'chance_09',
-  ];
-}
-
-function buildInitialCommunityDeck(): string[] {
-  return [
-    'community_01',
-    'community_02',
-    'community_03',
-    'community_04',
-    'community_05',
-    'community_06',
-    'community_07',
-    'community_08',
-    'community_09',
-  ];
-}
-
-function buildBusDeck(): string[] {
-  return Array.from({ length: 16 }, (_, i) => `bus_${String(i + 1).padStart(2, '0')}`);
 }
 
 function sortPlayers(players: PlayerRecord[]): PlayerRecord[] {
@@ -189,9 +171,7 @@ export function listMatchHistory(): MatchHistoryEntry[] {
 
 export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> {
   const playerName = input.playerName.trim();
-  if (!playerName) {
-    throw new Error('Introdu numele tău înainte de a crea o cameră.');
-  }
+  if (!playerName) throw new Error('Introdu numele tău înainte de a crea o cameră.');
   savePlayerName(playerName);
 
   const clientToken = getClientToken();
@@ -199,9 +179,12 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
   const freeParkingEnabled = Boolean(input.freeParkingEnabled);
   const nowIso = new Date().toISOString();
 
+  const chanceDeck = createShuffledChanceDeck();
+  const communityDeck = createShuffledCommunityDeck();
+  const busDeck = createShuffledBusDeck();
+
   if (getBackendMode() === 'supabase' && supabase) {
     const roomCode = generateRoomCode(new Set());
-
     const { data: gameData, error: gameError } = await supabase
       .from('mm3d_games')
       .insert({
@@ -212,9 +195,9 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
         free_parking_pot: 0,
         turn_phase: 'awaiting_roll',
         dice_state: {},
-        chance_deck: buildInitialChanceDeck(),
-        community_deck: buildInitialCommunityDeck(),
-        bus_tickets_deck: buildBusDeck(),
+        chance_deck: chanceDeck,
+        community_deck: communityDeck,
+        bus_tickets_deck: busDeck,
         last_event: {
           id: createUuid(),
           type: 'room_created',
@@ -230,7 +213,6 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
     }
 
     const game = gameData as GameRecord;
-
     const { data: playerData, error: playerError } = await supabase
       .from('mm3d_players')
       .insert({
@@ -264,7 +246,6 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
       .from('mm3d_properties_state')
       .insert(propRows)
       .select();
-
     if (propsError) throw new Error(propsError.message);
 
     const snapshot: RoomSnapshot = {
@@ -272,6 +253,7 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
       players: [playerData as PlayerRecord],
       properties: (propertiesData ?? []) as PropertyStateRecord[],
       transactions: [],
+      trades: [],
       activeAuction: null,
     };
     recordHistory(snapshot, playerName);
@@ -293,9 +275,9 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
     current_turn_player_id: null,
     turn_phase: 'awaiting_roll',
     dice_state: {},
-    chance_deck: buildInitialChanceDeck(),
-    community_deck: buildInitialCommunityDeck(),
-    bus_tickets_deck: buildBusDeck(),
+    chance_deck: chanceDeck,
+    community_deck: communityDeck,
+    bus_tickets_deck: busDeck,
     last_event: {
       id: createUuid(),
       type: 'room_created',
@@ -340,6 +322,7 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomSnapshot> 
     players: [host],
     properties,
     transactions: [],
+    trades: [],
     activeAuction: null,
   };
   recordHistory(snapshot, playerName);
@@ -368,13 +351,9 @@ export async function previewRoomByCode(roomCodeInput: string): Promise<RoomSnap
 
 export async function joinRoom(input: JoinRoomInput): Promise<RoomSnapshot> {
   const roomCode = normalizeRoomCode(input.roomCode);
-  if (roomCode.length !== 4) {
-    throw new Error('Codul camerei trebuie să conțină exact 4 caractere.');
-  }
+  if (roomCode.length !== 4) throw new Error('Codul camerei trebuie să conțină exact 4 caractere.');
   const playerName = input.playerName.trim();
-  if (!playerName) {
-    throw new Error('Introdu numele tău pentru a intra în cameră.');
-  }
+  if (!playerName) throw new Error('Introdu numele tău pentru a intra în cameră.');
   savePlayerName(playerName);
 
   const clientToken = getClientToken();
@@ -390,9 +369,7 @@ export async function joinRoom(input: JoinRoomInput): Promise<RoomSnapshot> {
   if (preview.game.status !== 'lobby') {
     throw new Error('Această cameră a început deja. O poți deschide din Istoric în modul vizionare.');
   }
-  if (preview.players.length >= 6) {
-    throw new Error('Camera este plină (maxim 6 jucători).');
-  }
+  if (preview.players.length >= 6) throw new Error('Camera este plină (maxim 6 jucători).');
   if (preview.players.some((p) => p.color.toLowerCase() === input.color.toLowerCase())) {
     throw new Error('Culoarea aleasă este deja folosită de alt jucător.');
   }
@@ -423,7 +400,7 @@ export async function joinRoom(input: JoinRoomInput): Promise<RoomSnapshot> {
   }
 
   const db = readDemoDb();
-  const newPlayer: PlayerRecord = {
+  db.players.push({
     id: createUuid(),
     game_id: preview.game.id,
     client_token: clientToken,
@@ -441,8 +418,7 @@ export async function joinRoom(input: JoinRoomInput): Promise<RoomSnapshot> {
     is_host: false,
     is_bankrupt: false,
     created_at: nowIso,
-  };
-  db.players.push(newPlayer);
+  });
   writeDemoDb(db, preview.game.id);
 
   const updated = (await getRoomSnapshot(preview.game.id))!;
@@ -542,7 +518,7 @@ export async function createShowcaseDemoGame(): Promise<RoomSnapshot> {
       in_jail: false,
       jail_turns: 0,
       get_out_of_jail_cards: 0,
-      bus_tickets: 0,
+      bus_tickets: 1,
       doubles_streak: 0,
       is_host: false,
       is_bankrupt: false,
@@ -598,10 +574,15 @@ export async function createShowcaseDemoGame(): Promise<RoomSnapshot> {
         return { ...prop, owner_player_id: p1Id, houses: 2 };
       case 'prop_06_airport_iasi':
         return { ...prop, owner_player_id: p1Id, has_depot: true };
+      case 'prop_07_tampa':
+        // Neconstruită -> eligibilă pentru Trade E2E!
+        return { ...prop, owner_player_id: p1Id, houses: 0 };
       case 'prop_15_piata_mica':
         return { ...prop, owner_player_id: p2Id, houses: 1 };
       case 'prop_16_cetatii_sibiu':
         return { ...prop, owner_player_id: p2Id, is_mortgaged: true };
+      case 'prop_10_gas':
+        return { ...prop, owner_player_id: p2Id };
       case 'prop_27_stefan':
         return { ...prop, owner_player_id: p3Id, houses: 5 };
       case 'prop_29_pacurari':
@@ -616,12 +597,15 @@ export async function createShowcaseDemoGame(): Promise<RoomSnapshot> {
         return { ...prop, owner_player_id: p4Id, houses: 6 };
       case 'prop_45_airport_bucuresti':
         return { ...prop, owner_player_id: p4Id, has_depot: true };
-      case 'prop_10_gas':
-        return { ...prop, owner_player_id: p2Id };
       default:
         return prop;
     }
   });
+
+  // Remove chance_16 from shuffled deck since Andrei starts holding 1 card
+  const chanceDeck = createShuffledChanceDeck().filter((id) => id !== 'chance_16');
+  const communityDeck = createShuffledCommunityDeck();
+  const busDeck = createShuffledBusDeck();
 
   const game: GameRecord = {
     id: gameId,
@@ -633,13 +617,13 @@ export async function createShowcaseDemoGame(): Promise<RoomSnapshot> {
     current_turn_player_id: p1Id,
     turn_phase: 'awaiting_roll',
     dice_state: {},
-    chance_deck: buildInitialChanceDeck(),
-    community_deck: buildInitialCommunityDeck(),
-    bus_tickets_deck: buildBusDeck(),
+    chance_deck: chanceDeck,
+    community_deck: communityDeck,
+    bus_tickets_deck: busDeck,
     last_event: {
       id: createUuid(),
       type: 'demo_showcase',
-      message: 'Masă 3D Demo pregătită! Apasă Aruncă zarurile pentru a juca.',
+      message: 'Masă 3D Demo pregătită! Încearcă zarurile, Biletul de Autobuz sau Schimburile.',
       playerId: p1Id,
       spaceIndex: 0,
       createdAt: nowIso,
@@ -659,6 +643,7 @@ export async function createShowcaseDemoGame(): Promise<RoomSnapshot> {
     players,
     properties,
     transactions: [],
+    trades: [],
     activeAuction: null,
   };
   recordHistory(snapshot, 'Andrei (Demo 3D)');
@@ -687,6 +672,9 @@ export async function startGame(gameId: string): Promise<RoomSnapshot> {
         status: 'active',
         current_turn_player_id: firstPlayerId,
         turn_phase: 'awaiting_roll',
+        chance_deck: createShuffledChanceDeck(),
+        community_deck: createShuffledCommunityDeck(),
+        bus_tickets_deck: createShuffledBusDeck(),
         last_event: {
           id: createUuid(),
           type: 'game_started',
@@ -716,6 +704,9 @@ export async function startGame(gameId: string): Promise<RoomSnapshot> {
   game.status = 'active';
   game.current_turn_player_id = firstPlayerId;
   game.turn_phase = 'awaiting_roll';
+  game.chance_deck = createShuffledChanceDeck();
+  game.community_deck = createShuffledCommunityDeck();
+  game.bus_tickets_deck = createShuffledBusDeck();
   game.last_event = {
     id: createUuid(),
     type: 'game_started',
@@ -734,7 +725,7 @@ export async function startGame(gameId: string): Promise<RoomSnapshot> {
 
 export async function getRoomSnapshot(gameId: string): Promise<RoomSnapshot | null> {
   if (getBackendMode() === 'supabase' && supabase) {
-    const [gameRes, playersRes, propsRes, txRes, auctionRes] = await Promise.all([
+    const [gameRes, playersRes, propsRes, txRes, tradesRes, auctionRes] = await Promise.all([
       supabase.from('mm3d_games').select('*').eq('id', gameId).maybeSingle(),
       supabase.from('mm3d_players').select('*').eq('game_id', gameId),
       supabase.from('mm3d_properties_state').select('*').eq('game_id', gameId),
@@ -743,7 +734,13 @@ export async function getRoomSnapshot(gameId: string): Promise<RoomSnapshot | nu
         .select('*')
         .eq('game_id', gameId)
         .order('created_at', { ascending: false })
-        .limit(30),
+        .limit(60),
+      supabase
+        .from('mm3d_trades')
+        .select('*')
+        .eq('game_id', gameId)
+        .order('created_at', { ascending: false })
+        .limit(20),
       supabase
         .from('mm3d_auctions')
         .select('*')
@@ -761,6 +758,7 @@ export async function getRoomSnapshot(gameId: string): Promise<RoomSnapshot | nu
       players: sortPlayers((playersRes.data ?? []) as PlayerRecord[]),
       properties: (propsRes.data ?? []) as PropertyStateRecord[],
       transactions: (txRes.data ?? []) as TransactionRecord[],
+      trades: (tradesRes.data ?? []) as TradeRecord[],
       activeAuction: (auctionRes.data as AuctionRecord | null) ?? null,
     };
   }
@@ -769,9 +767,6 @@ export async function getRoomSnapshot(gameId: string): Promise<RoomSnapshot | nu
   const game = db.games.find((g) => g.id === gameId);
   if (!game) return null;
 
-  const activeAuction =
-    db.auctions.find((a) => a.game_id === gameId && a.status === 'active') ?? null;
-
   return {
     game,
     players: sortPlayers(db.players.filter((p) => p.game_id === gameId)),
@@ -779,8 +774,13 @@ export async function getRoomSnapshot(gameId: string): Promise<RoomSnapshot | nu
     transactions: db.transactions
       .filter((t) => t.game_id === gameId)
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .slice(0, 30),
-    activeAuction,
+      .slice(0, 60),
+    trades: db.trades
+      .filter((t) => t.game_id === gameId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, 20),
+    activeAuction:
+      db.auctions.find((a) => a.game_id === gameId && a.status === 'active') ?? null,
   };
 }
 
@@ -790,7 +790,6 @@ export async function persistTurnMutation(
   expectedPhase?: TurnPhase,
 ): Promise<RoomSnapshot | null> {
   if (getBackendMode() === 'supabase' && supabase) {
-    // Guard against double-processing on multiple devices using turn_phase check
     let gameQuery = supabase
       .from('mm3d_games')
       .update({
@@ -808,15 +807,11 @@ export async function persistTurnMutation(
       })
       .eq('id', gameId);
 
-    if (expectedPhase) {
-      gameQuery = gameQuery.eq('turn_phase', expectedPhase);
-    }
+    if (expectedPhase) gameQuery = gameQuery.eq('turn_phase', expectedPhase);
 
     const { data: updatedGame, error: gameError } = await gameQuery.select().maybeSingle();
     if (gameError) throw new Error(gameError.message);
-    if (!updatedGame) {
-      return getRoomSnapshot(gameId);
-    }
+    if (!updatedGame) return getRoomSnapshot(gameId);
 
     await Promise.all([
       ...mutation.players.map((p) =>
@@ -854,7 +849,6 @@ export async function persistTurnMutation(
     return getRoomSnapshot(gameId);
   }
 
-  // Demo Local Mode
   const db = readDemoDb();
   const gameIdx = db.games.findIndex((g) => g.id === gameId);
   if (gameIdx === -1) return null;
@@ -883,6 +877,339 @@ export async function persistTurnMutation(
   return getRoomSnapshot(gameId);
 }
 
+// =============================================================================
+// LIVE TRADES (mm3d_trades)
+// =============================================================================
+
+export async function createLiveTrade(
+  gameId: string,
+  input: CreateTradeInput,
+): Promise<RoomSnapshot | null> {
+  const snapshot = await getRoomSnapshot(gameId);
+  if (!snapshot) throw new Error('Camera nu există.');
+
+  const from = snapshot.players.find((p) => p.id === input.fromPlayerId && !p.is_bankrupt);
+  const to = snapshot.players.find((p) => p.id === input.toPlayerId && !p.is_bankrupt);
+  if (!from || !to || from.id === to.id) throw new Error('Selectează un partener valid de schimb.');
+
+  const offerCash = Math.max(0, Math.round(input.offerCash));
+  const requestCash = Math.max(0, Math.round(input.requestCash));
+  if (offerCash > from.balance) throw new Error('Nu ai suficienți bani pentru oferta propusă.');
+  if (requestCash > to.balance) throw new Error(`${to.name} nu are suma cerută.`);
+
+  const offerJail = Math.max(0, Math.round(input.offerJailCards));
+  const requestJail = Math.max(0, Math.round(input.requestJailCards));
+  if (offerJail > from.get_out_of_jail_cards) {
+    throw new Error('Nu ai destule cartonașe Ieșire Gratis.');
+  }
+  if (requestJail > to.get_out_of_jail_cards) {
+    throw new Error(`${to.name} nu are destule cartonașe Ieșire Gratis.`);
+  }
+
+  for (const key of input.offerProperties) {
+    const check = isPropertyTradable(key, from.id, snapshot.properties);
+    if (!check.allowed) throw new Error(check.reason ?? 'Proprietate indisponibilă pentru schimb.');
+  }
+  for (const key of input.requestProperties) {
+    const check = isPropertyTradable(key, to.id, snapshot.properties);
+    if (!check.allowed) throw new Error(check.reason ?? 'Proprietate indisponibilă pentru schimb.');
+  }
+
+  if (
+    offerCash === 0 &&
+    requestCash === 0 &&
+    input.offerProperties.length === 0 &&
+    input.requestProperties.length === 0 &&
+    offerJail === 0 &&
+    requestJail === 0
+  ) {
+    throw new Error('Adaugă cel puțin un bun în ofertă sau cerere.');
+  }
+
+  const nowIso = new Date().toISOString();
+
+  if (getBackendMode() === 'supabase' && supabase) {
+    const { error } = await supabase.from('mm3d_trades').insert({
+      game_id: gameId,
+      from_player_id: from.id,
+      to_player_id: to.id,
+      status: 'pending',
+      offer_cash: offerCash,
+      request_cash: requestCash,
+      offer_properties: input.offerProperties,
+      request_properties: input.requestProperties,
+      offer_jail_cards: offerJail,
+      request_jail_cards: requestJail,
+      offer_bus_tickets: 0,
+      request_bus_tickets: 0,
+    });
+    if (error) throw new Error(error.message);
+
+    await supabase
+      .from('mm3d_games')
+      .update({
+        last_event: {
+          id: createUuid(),
+          type: 'trade_created',
+          message: `${from.name} a trimis o ofertă de schimb către ${to.name}.`,
+          playerId: to.id,
+          createdAt: nowIso,
+        },
+      })
+      .eq('id', gameId);
+    return getRoomSnapshot(gameId);
+  }
+
+  const db = readDemoDb();
+  db.trades.unshift({
+    id: createUuid(),
+    game_id: gameId,
+    from_player_id: from.id,
+    to_player_id: to.id,
+    status: 'pending',
+    offer_cash: offerCash,
+    request_cash: requestCash,
+    offer_properties: [...input.offerProperties],
+    request_properties: [...input.requestProperties],
+    offer_jail_cards: offerJail,
+    request_jail_cards: requestJail,
+    offer_bus_tickets: 0,
+    request_bus_tickets: 0,
+    created_at: nowIso,
+    resolved_at: null,
+  });
+  const game = db.games.find((g) => g.id === gameId);
+  if (game) {
+    game.last_event = {
+      id: createUuid(),
+      type: 'trade_created',
+      message: `${from.name} a trimis o ofertă de schimb către ${to.name}.`,
+      playerId: to.id,
+      createdAt: nowIso,
+    };
+  }
+  writeDemoDb(db, gameId);
+  return getRoomSnapshot(gameId);
+}
+
+export async function acceptLiveTrade(
+  gameId: string,
+  tradeId: string,
+): Promise<RoomSnapshot | null> {
+  const snapshot = await getRoomSnapshot(gameId);
+  if (!snapshot) return null;
+  const trade = snapshot.trades.find((t) => t.id === tradeId && t.status === 'pending');
+  if (!trade) throw new Error('Oferta nu mai este activă.');
+
+  const from = snapshot.players.find((p) => p.id === trade.from_player_id && !p.is_bankrupt);
+  const to = snapshot.players.find((p) => p.id === trade.to_player_id && !p.is_bankrupt);
+  if (!from || !to) throw new Error('Unul dintre jucători nu mai este activ.');
+
+  if (from.balance < trade.offer_cash || to.balance < trade.request_cash) {
+    throw new Error('Fonduri insuficiente pentru a finaliza acest schimb.');
+  }
+  if (
+    from.get_out_of_jail_cards < trade.offer_jail_cards ||
+    to.get_out_of_jail_cards < trade.request_jail_cards
+  ) {
+    throw new Error('Cartonașele Ieșire Gratis nu mai sunt disponibile.');
+  }
+  for (const key of trade.offer_properties) {
+    const check = isPropertyTradable(key, from.id, snapshot.properties);
+    if (!check.allowed) throw new Error(check.reason ?? 'Proprietate indisponibilă.');
+  }
+  for (const key of trade.request_properties) {
+    const check = isPropertyTradable(key, to.id, snapshot.properties);
+    if (!check.allowed) throw new Error(check.reason ?? 'Proprietate indisponibilă.');
+  }
+
+  const nowIso = new Date().toISOString();
+
+  if (getBackendMode() === 'supabase' && supabase) {
+    const { data: claimed } = await supabase
+      .from('mm3d_trades')
+      .update({ status: 'accepted', resolved_at: nowIso })
+      .eq('id', tradeId)
+      .eq('status', 'pending')
+      .select()
+      .maybeSingle();
+    if (!claimed) return getRoomSnapshot(gameId);
+  }
+
+  const nextFromBalance = from.balance - trade.offer_cash + trade.request_cash;
+  const nextToBalance = to.balance - trade.request_cash + trade.offer_cash;
+  const nextFromJail = from.get_out_of_jail_cards - trade.offer_jail_cards + trade.request_jail_cards;
+  const nextToJail = to.get_out_of_jail_cards - trade.request_jail_cards + trade.offer_jail_cards;
+
+  const summaryParts: string[] = [];
+  if (trade.offer_properties.length > 0) {
+    summaryParts.push(
+      trade.offer_properties.map((k) => PROPERTY_BY_KEY.get(k)?.shortName.replace('\n', ' ') ?? k).join(', '),
+    );
+  }
+  if (trade.request_properties.length > 0) {
+    summaryParts.push(
+      trade.request_properties.map((k) => PROPERTY_BY_KEY.get(k)?.shortName.replace('\n', ' ') ?? k).join(', '),
+    );
+  }
+  if (trade.offer_jail_cards > 0 || trade.request_jail_cards > 0) {
+    summaryParts.push('Card Ieșire Gratis');
+  }
+
+  const txAmount = Math.abs(trade.offer_cash - trade.request_cash);
+  const txDesc = `Schimb acceptat${summaryParts.length > 0 ? `: ${summaryParts.join(' ↔ ')}` : ''}`;
+
+  if (getBackendMode() === 'supabase' && supabase) {
+    await Promise.all([
+      supabase
+        .from('mm3d_players')
+        .update({ balance: nextFromBalance, get_out_of_jail_cards: nextFromJail })
+        .eq('id', from.id),
+      supabase
+        .from('mm3d_players')
+        .update({ balance: nextToBalance, get_out_of_jail_cards: nextToJail })
+        .eq('id', to.id),
+      ...trade.offer_properties.map((key) =>
+        supabase!
+          .from('mm3d_properties_state')
+          .update({ owner_player_id: to.id, updated_at: nowIso })
+          .eq('game_id', gameId)
+          .eq('property_key', key),
+      ),
+      ...trade.request_properties.map((key) =>
+        supabase!
+          .from('mm3d_properties_state')
+          .update({ owner_player_id: from.id, updated_at: nowIso })
+          .eq('game_id', gameId)
+          .eq('property_key', key),
+      ),
+      supabase.from('mm3d_transactions').insert({
+        game_id: gameId,
+        from_player_id: from.id,
+        to_player_id: to.id,
+        amount: txAmount,
+        type: 'trade',
+        description: txDesc,
+      }),
+      supabase
+        .from('mm3d_games')
+        .update({
+          last_event: {
+            id: createUuid(),
+            type: 'trade_accepted',
+            message: `${to.name} a acceptat schimbul cu ${from.name}!`,
+            playerId: to.id,
+            createdAt: nowIso,
+          },
+        })
+        .eq('id', gameId),
+    ]);
+    return getRoomSnapshot(gameId);
+  }
+
+  const db = readDemoDb();
+  const dbTrade = db.trades.find((t) => t.id === tradeId && t.status === 'pending');
+  if (!dbTrade) return getRoomSnapshot(gameId);
+  dbTrade.status = 'accepted';
+  dbTrade.resolved_at = nowIso;
+
+  const dbFrom = db.players.find((p) => p.id === from.id)!;
+  const dbTo = db.players.find((p) => p.id === to.id)!;
+  dbFrom.balance = nextFromBalance;
+  dbFrom.get_out_of_jail_cards = nextFromJail;
+  dbTo.balance = nextToBalance;
+  dbTo.get_out_of_jail_cards = nextToJail;
+
+  for (const key of trade.offer_properties) {
+    const p = db.properties.find((row) => row.game_id === gameId && row.property_key === key);
+    if (p) {
+      p.owner_player_id = to.id;
+      p.updated_at = nowIso;
+    }
+  }
+  for (const key of trade.request_properties) {
+    const p = db.properties.find((row) => row.game_id === gameId && row.property_key === key);
+    if (p) {
+      p.owner_player_id = from.id;
+      p.updated_at = nowIso;
+    }
+  }
+
+  db.transactions.unshift({
+    id: createUuid(),
+    game_id: gameId,
+    from_player_id: from.id,
+    to_player_id: to.id,
+    amount: txAmount,
+    type: 'trade',
+    description: txDesc,
+    created_at: nowIso,
+  });
+
+  const game = db.games.find((g) => g.id === gameId);
+  if (game) {
+    game.last_event = {
+      id: createUuid(),
+      type: 'trade_accepted',
+      message: `${to.name} a acceptat schimbul cu ${from.name}!`,
+      playerId: to.id,
+      createdAt: nowIso,
+    };
+  }
+  writeDemoDb(db, gameId);
+  return getRoomSnapshot(gameId);
+}
+
+export async function rejectLiveTrade(
+  gameId: string,
+  tradeId: string,
+): Promise<RoomSnapshot | null> {
+  const nowIso = new Date().toISOString();
+  if (getBackendMode() === 'supabase' && supabase) {
+    await supabase
+      .from('mm3d_trades')
+      .update({ status: 'rejected', resolved_at: nowIso })
+      .eq('id', tradeId)
+      .eq('status', 'pending');
+    return getRoomSnapshot(gameId);
+  }
+  const db = readDemoDb();
+  const row = db.trades.find((t) => t.id === tradeId && t.status === 'pending');
+  if (row) {
+    row.status = 'rejected';
+    row.resolved_at = nowIso;
+  }
+  writeDemoDb(db, gameId);
+  return getRoomSnapshot(gameId);
+}
+
+export async function cancelLiveTrade(
+  gameId: string,
+  tradeId: string,
+): Promise<RoomSnapshot | null> {
+  const nowIso = new Date().toISOString();
+  if (getBackendMode() === 'supabase' && supabase) {
+    await supabase
+      .from('mm3d_trades')
+      .update({ status: 'cancelled', resolved_at: nowIso })
+      .eq('id', tradeId)
+      .eq('status', 'pending');
+    return getRoomSnapshot(gameId);
+  }
+  const db = readDemoDb();
+  const row = db.trades.find((t) => t.id === tradeId && t.status === 'pending');
+  if (row) {
+    row.status = 'cancelled';
+    row.resolved_at = nowIso;
+  }
+  writeDemoDb(db, gameId);
+  return getRoomSnapshot(gameId);
+}
+
+// =============================================================================
+// LIVE AUCTIONS (mm3d_auctions)
+// =============================================================================
+
 export async function startLiveAuction(
   gameId: string,
   propertyKey: string,
@@ -910,17 +1237,15 @@ export async function startLiveAuction(
     if (error || !auctionData) throw new Error(error?.message ?? 'Eroare la pornirea licitației.');
 
     const auction = auctionData as AuctionRecord;
-    const nextDiceState = {
-      ...snapshot.game.dice_state,
-      pendingAction: { type: 'auction_active' as const, auctionId: auction.id, propertyKey },
-      auctionMeta: { auctionId: auction.id, extendedByPlayerIds: [] },
-    };
-
     await supabase
       .from('mm3d_games')
       .update({
         turn_phase: 'action_required',
-        dice_state: nextDiceState,
+        dice_state: {
+          ...snapshot.game.dice_state,
+          pendingAction: { type: 'auction_active', auctionId: auction.id, propertyKey },
+          auctionMeta: { auctionId: auction.id, extendedByPlayerIds: [] },
+        },
         last_event: {
           id: createUuid(),
           type: 'auction_started',
@@ -930,7 +1255,6 @@ export async function startLiveAuction(
         },
       })
       .eq('id', gameId);
-
     return getRoomSnapshot(gameId);
   }
 
@@ -948,7 +1272,6 @@ export async function startLiveAuction(
     completed_at: null,
   };
   db.auctions.push(auction);
-
   const game = db.games.find((g) => g.id === gameId);
   if (game) {
     game.turn_phase = 'action_required';
@@ -991,20 +1314,14 @@ export async function placeLiveBid(
   }
 
   const endsAt = new Date(Date.now() + 10_000).toISOString();
-
   if (getBackendMode() === 'supabase' && supabase) {
     await supabase
       .from('mm3d_auctions')
-      .update({
-        current_bid: amount,
-        highest_bidder_player_id: playerId,
-        ends_at: endsAt,
-      })
+      .update({ current_bid: amount, highest_bidder_player_id: playerId, ends_at: endsAt })
       .eq('id', auctionId)
       .eq('status', 'active');
     return getRoomSnapshot(gameId);
   }
-
   const db = readDemoDb();
   const row = db.auctions.find((a) => a.id === auctionId && a.status === 'active');
   if (row) {
@@ -1110,7 +1427,6 @@ export async function finalizeLiveAuction(
   let completedAuction: AuctionRecord | null = null;
 
   if (getBackendMode() === 'supabase' && supabase) {
-    // Idempotent atomic status flip
     const { data } = await supabase
       .from('mm3d_auctions')
       .update({ status: 'completed', completed_at: nowIso })
@@ -1118,10 +1434,7 @@ export async function finalizeLiveAuction(
       .eq('status', 'active')
       .select()
       .maybeSingle();
-
-    if (!data) {
-      return getRoomSnapshot(gameId);
-    }
+    if (!data) return getRoomSnapshot(gameId);
     completedAuction = data as AuctionRecord;
   } else {
     const db = readDemoDb();
@@ -1189,8 +1502,7 @@ export async function finalizeLiveAuction(
     };
   }
 
-  const continued = continueAfterAction(mutation, nowIso);
-  return persistTurnMutation(gameId, continued);
+  return persistTurnMutation(gameId, continueAfterAction(mutation, nowIso));
 }
 
 export function subscribeToRoom(
@@ -1198,7 +1510,6 @@ export function subscribeToRoom(
   onSnapshot: (snapshot: RoomSnapshot) => void,
 ): () => void {
   let cancelled = false;
-
   const refresh = async () => {
     const snap = await getRoomSnapshot(gameId);
     if (!cancelled && snap) onSnapshot(snap);
@@ -1208,46 +1519,12 @@ export function subscribeToRoom(
     const client = supabase;
     const channel = client
       .channel(`mm3d_room_${gameId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'mm3d_games', filter: `id=eq.${gameId}` },
-        () => void refresh(),
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'mm3d_players', filter: `game_id=eq.${gameId}` },
-        () => void refresh(),
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'mm3d_properties_state',
-          filter: `game_id=eq.${gameId}`,
-        },
-        () => void refresh(),
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'mm3d_transactions',
-          filter: `game_id=eq.${gameId}`,
-        },
-        () => void refresh(),
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'mm3d_auctions',
-          filter: `game_id=eq.${gameId}`,
-        },
-        () => void refresh(),
-      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mm3d_games', filter: `id=eq.${gameId}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mm3d_players', filter: `game_id=eq.${gameId}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mm3d_properties_state', filter: `game_id=eq.${gameId}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mm3d_transactions', filter: `game_id=eq.${gameId}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mm3d_trades', filter: `game_id=eq.${gameId}` }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mm3d_auctions', filter: `game_id=eq.${gameId}` }, () => void refresh())
       .subscribe();
 
     return () => {

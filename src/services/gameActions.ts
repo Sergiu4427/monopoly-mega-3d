@@ -2,26 +2,37 @@ import {
   applyAutoLiquidate,
   applyBankruptcy,
   applyBirthdayChoice,
+  applyBusDestination,
+  applyBusTicketDrawnChoice,
   applyBuyProperty,
+  applyCancelBusDestination,
+  applyCardAck,
   applyEndTurn,
   applyPayJailFine,
   applyPaymentAction,
+  applyPayOrChanceChoice,
   applyPostRollMovement,
   applyPropertyAction,
+  applyStartUseBusTicket,
   applyTripleDestination,
   applyUseJailCard,
   resolveCurrentSpace,
   rollMegaDice,
   startRollPhase,
+  startUtilityRentRoll,
   type PropertyManageAction,
 } from '../engine/turnEngine';
 import type { RoomSnapshot } from '../types/game';
 import {
+  acceptLiveTrade,
+  cancelLiveTrade,
+  createLiveTrade,
   extendLiveAuction30s,
   finalizeLiveAuction,
   passLiveAuction,
   persistTurnMutation,
   placeLiveBid,
+  rejectLiveTrade,
   startLiveAuction,
 } from './gameRepository';
 
@@ -29,22 +40,26 @@ export async function performRollDice(snapshot: RoomSnapshot): Promise<RoomSnaps
   const active = snapshot.players.find((p) => p.id === snapshot.game.current_turn_player_id);
   if (!active || snapshot.game.turn_phase !== 'awaiting_roll') return snapshot;
   const roll = rollMegaDice(active.in_jail);
-  const mutation = startRollPhase(snapshot, roll);
-  return persistTurnMutation(snapshot.game.id, mutation, 'awaiting_roll');
+  return persistTurnMutation(snapshot.game.id, startRollPhase(snapshot, roll), 'awaiting_roll');
+}
+
+export async function performUtilityRentRoll(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  const roll = rollMegaDice(false);
+  return persistTurnMutation(
+    snapshot.game.id,
+    startUtilityRentRoll(snapshot, roll),
+    'action_required',
+  );
 }
 
 export async function completeRollAnimation(
   snapshot: RoomSnapshot,
   rollId: string,
 ): Promise<RoomSnapshot | null> {
-  if (
-    snapshot.game.turn_phase !== 'rolling' ||
-    snapshot.game.dice_state.rollId !== rollId
-  ) {
+  if (snapshot.game.turn_phase !== 'rolling' || snapshot.game.dice_state.rollId !== rollId) {
     return snapshot;
   }
-  const mutation = applyPostRollMovement(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'rolling');
+  return persistTurnMutation(snapshot.game.id, applyPostRollMovement(snapshot), 'rolling');
 }
 
 export async function completeMoveAnimation(
@@ -57,13 +72,64 @@ export async function completeMoveAnimation(
   ) {
     return snapshot;
   }
-  const mutation = resolveCurrentSpace(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'moving');
+  return persistTurnMutation(snapshot.game.id, resolveCurrentSpace(snapshot), 'moving');
+}
+
+export async function performCardAck(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
+  return persistTurnMutation(snapshot.game.id, applyCardAck(snapshot), 'action_required');
+}
+
+export async function performPayOrChance(
+  snapshot: RoomSnapshot,
+  choice: 'pay' | 'chance',
+): Promise<RoomSnapshot | null> {
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyPayOrChanceChoice(snapshot, choice),
+    'action_required',
+  );
+}
+
+export async function performBusTicketDrawnChoice(
+  snapshot: RoomSnapshot,
+  choice: 'use_now' | 'keep',
+): Promise<RoomSnapshot | null> {
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyBusTicketDrawnChoice(snapshot, choice),
+    'action_required',
+  );
+}
+
+export async function performStartUseBusTicket(
+  snapshot: RoomSnapshot,
+): Promise<RoomSnapshot | null> {
+  return persistTurnMutation(snapshot.game.id, applyStartUseBusTicket(snapshot), 'awaiting_roll');
+}
+
+export async function performCancelBusDestination(
+  snapshot: RoomSnapshot,
+): Promise<RoomSnapshot | null> {
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyCancelBusDestination(snapshot),
+    'action_required',
+  );
+}
+
+export async function performBusDestination(
+  snapshot: RoomSnapshot,
+  targetSpaceIndex: number,
+): Promise<RoomSnapshot | null> {
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyBusDestination(snapshot, targetSpaceIndex),
+    'action_required',
+  );
 }
 
 export async function performBuyProperty(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
-  const mutation = applyBuyProperty(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'action_required');
+  return persistTurnMutation(snapshot.game.id, applyBuyProperty(snapshot), 'action_required');
 }
 
 export async function performDeclineAndAuction(
@@ -81,39 +147,41 @@ export async function performChooseAuctionProperty(
 }
 
 export async function performPayPending(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
-  const mutation = applyPaymentAction(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'action_required');
+  return persistTurnMutation(snapshot.game.id, applyPaymentAction(snapshot), 'action_required');
 }
 
 export async function performBirthdayChoice(
   snapshot: RoomSnapshot,
   choice: 'cash' | 'bus_ticket',
 ): Promise<RoomSnapshot | null> {
-  const mutation = applyBirthdayChoice(snapshot, choice);
-  return persistTurnMutation(snapshot.game.id, mutation, 'action_required');
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyBirthdayChoice(snapshot, choice),
+    'action_required',
+  );
 }
 
 export async function performChooseTripleDestination(
   snapshot: RoomSnapshot,
   targetSpaceIndex: number,
 ): Promise<RoomSnapshot | null> {
-  const mutation = applyTripleDestination(snapshot, targetSpaceIndex);
-  return persistTurnMutation(snapshot.game.id, mutation, 'action_required');
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyTripleDestination(snapshot, targetSpaceIndex),
+    'action_required',
+  );
 }
 
 export async function performJailPayFine(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
-  const mutation = applyPayJailFine(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'awaiting_roll');
+  return persistTurnMutation(snapshot.game.id, applyPayJailFine(snapshot), 'awaiting_roll');
 }
 
 export async function performJailUseCard(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
-  const mutation = applyUseJailCard(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'awaiting_roll');
+  return persistTurnMutation(snapshot.game.id, applyUseJailCard(snapshot), 'awaiting_roll');
 }
 
 export async function performEndTurn(snapshot: RoomSnapshot): Promise<RoomSnapshot | null> {
-  const mutation = applyEndTurn(snapshot);
-  return persistTurnMutation(snapshot.game.id, mutation, 'awaiting_end_turn');
+  return persistTurnMutation(snapshot.game.id, applyEndTurn(snapshot), 'awaiting_end_turn');
 }
 
 export async function performPropertyManage(
@@ -122,8 +190,10 @@ export async function performPropertyManage(
   propertyKey: string,
   action: PropertyManageAction,
 ): Promise<RoomSnapshot | null> {
-  const mutation = applyPropertyAction(snapshot, playerId, propertyKey, action);
-  return persistTurnMutation(snapshot.game.id, mutation);
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyPropertyAction(snapshot, playerId, propertyKey, action),
+  );
 }
 
 export async function performAutoLiquidate(
@@ -131,8 +201,7 @@ export async function performAutoLiquidate(
   playerId: string,
   targetCash: number,
 ): Promise<RoomSnapshot | null> {
-  const mutation = applyAutoLiquidate(snapshot, playerId, targetCash);
-  return persistTurnMutation(snapshot.game.id, mutation);
+  return persistTurnMutation(snapshot.game.id, applyAutoLiquidate(snapshot, playerId, targetCash));
 }
 
 export async function performDeclareBankruptcy(
@@ -140,13 +209,19 @@ export async function performDeclareBankruptcy(
   playerId: string,
   creditorPlayerId: string | null,
 ): Promise<RoomSnapshot | null> {
-  const mutation = applyBankruptcy(snapshot, playerId, creditorPlayerId);
-  return persistTurnMutation(snapshot.game.id, mutation);
+  return persistTurnMutation(
+    snapshot.game.id,
+    applyBankruptcy(snapshot, playerId, creditorPlayerId),
+  );
 }
 
 export {
+  acceptLiveTrade,
+  cancelLiveTrade,
+  createLiveTrade,
   extendLiveAuction30s,
   finalizeLiveAuction,
   passLiveAuction,
   placeLiveBid,
+  rejectLiveTrade,
 };
